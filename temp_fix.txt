@@ -1,0 +1,1 @@
+eventEmitter.emit('discovery_active', {

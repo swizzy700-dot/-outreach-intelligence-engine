@@ -1,0 +1,34 @@
+{
+  "name": "outreach-intelligence-engine",
+  "version": "1.0.0",
+  "description": "Solo intelligent outreach engine",
+  "main": "index.ts",
+  "scripts": {
+    "dev": "tsx index.ts",
+    "api": "DOTENV_CONFIG_PATH=.env tsx api/server.ts",
+    "build": "esbuild api/server.ts --bundle --platform=node --outfile=dist/server.js --format=esm --external:prisma --external:nodemailer --external:@prisma/client",
+    "build:tsc": "tsc"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "devDependencies": {
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/node": "^20.11.30",
+    "@types/nodemailer": "^8.0.0",
+    "esbuild": "^0.28.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@prisma/client": "^7.8.0",
+    "cors": "^2.8.6",
+    "dotenv": "^16.4.7",
+    "express": "^4.22.1",
+    "nodemailer": "^8.0.7",
+    "prisma": "^7.8.0",
+    "zod": "^3.23.8"
+  }
+}

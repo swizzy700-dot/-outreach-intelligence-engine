@@ -1,0 +1,42 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  
+}
+
+model Lead {
+  id          String   @id @default(cuid())
+  website     String
+  email       String?
+  companyName String?
+  industry    String?
+  score       Int?
+  createdAt   DateTime @default(now())
+}
+
+model Campaign {
+  id          String   @id @default(cuid())
+  name        String
+  status      String
+  createdAt   DateTime @default(now())
+}
+
+model Decision {
+  id          String   @id @default(cuid())
+  leadId      String
+  action      String
+  reason      String
+  confidence  Float
+  createdAt   DateTime @default(now())
+}
+
+model QueueJob {
+  id          String   @id
+  type        String
+  status      String
+  runAt       DateTime
+  createdAt   DateTime @default(now())
+}
