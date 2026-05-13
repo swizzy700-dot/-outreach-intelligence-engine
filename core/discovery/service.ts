@@ -74,6 +74,12 @@ const EXCLUDED_DOMAIN_PARTS = [
   "blog",
   "news",
   "forum",
+  
+  "blogspot",
+"wordpress.com",
+"medium",
+"substack",
+  
   "reddit",
   "medium",
   "substack",
@@ -115,29 +121,25 @@ const BUSINESS_DOMAIN_SIGNALS = [
   "pillartopost",
 ] as const;
 
+
 const STRUCTURED_DISCOVERY_CANDIDATES: readonly StructuredDiscoveryCandidate[] =
-  [
-    business("https://www.compass.com", "search_api", "real estate companies in United States", "real_estate_brokerage"),
-    business("https://www.remax.com", "search_api", "real estate agencies in United States", "real_estate_agency"),
-    business("https://www.coldwellbanker.com", "search_api", "real estate firms in United States", "real_estate_brokerage"),
-    business("https://www.century21.com", "search_api", "real estate agencies in United States", "real_estate_agency"),
-    business("https://www.kw.com", "business_directory", "real estate brokerage directory United States", "real_estate_brokerage"),
-    business("https://www.sothebysrealty.com", "business_directory", "luxury real estate firms in United States", "real_estate_brokerage"),
-    business("https://www.berkshirehathawayhs.com", "industry_keyword_search", "residential real estate companies in United States", "real_estate_brokerage"),
-    business("https://www.elliman.com", "industry_keyword_search", "real estate firms in United States", "real_estate_brokerage"),
-    business("https://www.corcoran.com", "industry_keyword_search", "real estate agencies in United States", "real_estate_agency"),
-    business("https://www.greystar.com", "search_api", "property management companies in United States", "property_management_company"),
-    business("https://www.cbre.com", "search_api", "commercial real estate companies in United States", "commercial_real_estate_company"),
-    business("https://www.us.jll.com", "search_api", "commercial real estate firms in United States", "commercial_real_estate_company"),
-    business("https://www.drhorton.com", "industry_keyword_search", "real estate developers in United States", "real_estate_developer"),
-    business("https://www.prologis.com", "industry_keyword_search", "real estate investment companies in United States", "real_estate_investment_company"),
-    business("https://www.firstam.com", "business_directory", "title companies in United States", "title_company"),
-    business("https://www.fntic.com", "business_directory", "title companies in United States", "title_company"),
-    business("https://pillartopost.com", "industry_keyword_search", "home inspection companies in United States", "home_inspection_company"),
-    excluded("https://www.biggerpockets.com/blog", "search_api", "real estate blogs in United States", "blog"),
-    excluded("https://www.reddit.com/r/RealEstate", "industry_keyword_search", "real estate forum United States", "forum"),
-    excluded("https://www.nytimes.com/section/realestate", "search_api", "real estate news United States", "news_site"),
-  ];
+[
+  // 🟢 DISCOVERY SEEDS (NOT REAL COMPANIES)
+  seed("real estate companies United States"),
+  seed("property management companies United States"),
+  seed("commercial real estate firms United States"),
+  seed("home inspection companies United States"),
+  seed("auto body shops United States"),
+  seed("plumbing services United States"),
+  seed("car repair garages United States"),
+
+  // 🔴 EXCLUSIONS ONLY (keep these)
+  excluded("https://www.biggerpockets.com/blog", "search_api", "real estate blogs in United States", "blog"),
+  excluded("https://www.reddit.com/r/RealEstate", "industry_keyword_search", "real estate forum United States", "forum"),
+  excluded("https://www.nytimes.com/section/realestate", "search_api", "real estate news United States", "news_site"),
+];
+
+
 
 async function discoverLeads(
   options: LeadDiscoveryOptions = {},
@@ -256,36 +258,62 @@ function excluded(
   };
 }
 
+function seed(query: string): StructuredDiscoveryCandidate {
+  return {
+    url: `https://placeholder.local/${encodeURIComponent(query)}`,
+    source: "search_api",
+    query,
+    country: "United States",
+    industries: ["real estate"],
+    category: "business",
+  };
+}
+
+
+
 function isAllowedBusinessCandidate(
   candidate: StructuredDiscoveryCandidate,
 ): boolean {
-  if (
-    isExcludedCategory(candidate.category) ||
-    candidate.category !== "business"
-  ) {
+  // 1. Only process business candidates
+  if (candidate.category !== "business") {
     return false;
   }
 
-  // Type guard: ensure businessType is defined and matches allowed types
-  if (!candidate.businessType) {
+  // 2. Reject domains that are obviously not real business websites
+  if (isClearlyNonBusinessDomain(candidate.url)) {
     return false;
   }
 
-  // Type-safe check: cast through unknown to validate against allowedBusinessTypes
-  const isAllowed = targetingConfig.allowedBusinessTypes.includes(
-    candidate.businessType as typeof targetingConfig.allowedBusinessTypes[number]
-  );
-  
-  if (!isAllowed) {
-    return false;
-  }
-
+  // 3. Reject domains already blocked by your general exclusion logic
   if (hasExcludedDomainSignal(candidate.url)) {
     return false;
   }
 
-  return hasBusinessDomainSignal(candidate.url);
+  // 4. If a businessType is present, validate it against allowed types.
+  //    Do NOT reject candidates simply because businessType is missing.
+  if (candidate.businessType) {
+    const isAllowed = targetingConfig.allowedBusinessTypes.includes(
+      candidate.businessType as
+        (typeof targetingConfig.allowedBusinessTypes)[number],
+    );
+
+    if (!isAllowed) {
+      return false;
+    }
+  }
+
+  // 5. Passed all filters
+  return true;
 }
+
+  // 4. Optional extra safety signal (important)
+  if (!hasBusinessDomainSignal(candidate.url)) {
+    return false;
+  }
+
+  return true;
+}
+
 
 function buildIndustryKeywordQueries(
   country: string,
@@ -316,6 +344,16 @@ function matchesGeneratedDiscoveryIntent(
   candidate: StructuredDiscoveryCandidate,
   searchQueries: readonly LeadSearchQuery[],
 ): boolean {
+  // 🚫 block seed / fake placeholders
+  if (candidate.url.includes("placeholder.local")) {
+    return false;
+  }
+
+  // 🚫 block obvious non-business categories early
+  if (candidate.category !== "business") {
+    return false;
+  }
+
   return searchQueries.some(
     ({ country, industry }) =>
       normalize(country) === normalize(candidate.country) &&
@@ -326,10 +364,16 @@ function matchesGeneratedDiscoveryIntent(
   );
 }
 
+
 function hasIndustryMatch(
   candidate: StructuredDiscoveryCandidate,
   industries: readonly string[],
 ): boolean {
+  // 🚫 must be business candidate to count as valid match
+  if (candidate.category !== "business") {
+    return false;
+  }
+
   const candidateIndustries = new Set(candidate.industries.map(normalize));
 
   return industries.some((industry) =>
@@ -356,6 +400,33 @@ function hasBusinessDomainSignal(url: string): boolean {
 
   return BUSINESS_DOMAIN_SIGNALS.some((signal) => hostname.includes(signal));
 }
+
+function isClearlyNonBusinessDomain(url: string): boolean {
+  const hostname = getHostname(url);
+
+  if (!hostname) {
+    return true;
+  }
+
+  const blockedDomains = [
+    "dictionary.com",
+    "merriam-webster.com",
+    "cambridge.org",
+    "thefreedictionary.com",
+    "yourdictionary.com",
+    "collinsdictionary.com",
+    "usdictionary.com",
+    "property24.com",
+    "schemas.live.com",
+    "go.microsoft.com",
+  ];
+
+  return blockedDomains.some(
+    (domain) =>
+      hostname === domain || hostname.endsWith(`.${domain}`)
+  );
+}
+
 
 function getHostname(url: string): string | null {
   try {
