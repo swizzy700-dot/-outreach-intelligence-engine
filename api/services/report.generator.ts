@@ -91,10 +91,9 @@ SEO: ${seo}/100
 Accessibility: ${accessibility}/100
 Best Practices: ${bestPractices}/100
 
-Key insight:
-This website shows ${weaknesses.length} improvement areas and ${strengths.length} strengths.
+Summary: ${weaknesses.length} areas for improvement, ${strengths.length} strengths.
 
-Primary outreach opportunity:
+Outreach opportunity:
 ${outreachAngle}.
   `.trim();
 

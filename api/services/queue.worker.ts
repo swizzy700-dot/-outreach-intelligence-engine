@@ -2,8 +2,16 @@ import { queuePersistence } from "./queue.persistence";
 import { retryEngine } from "./retry.engine";
 import { sendEmail } from "./email.sender";
 
+let workerInterval: NodeJS.Timeout | null = null;
+
 export async function startQueueWorker() {
-  setInterval(async () => {
+  // Guard: prevent multiple workers
+  if (workerInterval !== null) {
+    console.log("[QUEUE WORKER] Worker already running, skipping duplicate start");
+    return;
+  }
+
+  workerInterval = setInterval(async () => {
     const jobs = queuePersistence.getPendingJobs();
 
     for (const job of jobs) {
@@ -33,4 +41,14 @@ export async function startQueueWorker() {
       }
     }
   }, 5000);
+
+  console.log("[QUEUE WORKER] Worker started");
+}
+
+export function stopQueueWorker() {
+  if (workerInterval !== null) {
+    clearInterval(workerInterval);
+    workerInterval = null;
+    console.log("[QUEUE WORKER] Worker stopped");
+  }
 }

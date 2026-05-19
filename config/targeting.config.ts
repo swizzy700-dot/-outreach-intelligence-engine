@@ -29,11 +29,14 @@ interface TargetingConfig {
   defaultIndustries: readonly ["real estate"];
   allowedBusinessTypes: readonly AllowedBusinessType[];
   excludedCategories: readonly ExcludedTargetCategory[];
+  /** Countries explicitly disabled for discovery (empty = all countries allowed). */
+  disabledCountries: readonly string[];
 }
 
 const targetingConfig = {
   defaultCountry: "United States",
   defaultIndustries: ["real estate"],
+  disabledCountries: [] as const,
   allowedBusinessTypes: [
     "real_estate_agency",
     "real_estate_brokerage",

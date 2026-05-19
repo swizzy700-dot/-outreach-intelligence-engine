@@ -1,6 +1,6 @@
 import {
   validateBusinessEmailForWebsite,
-  validateBusinessWebsiteForLead,
+  validateLeadValidationGate,
 } from "../../core/lead-validation";
 
 export type Lead = {
@@ -24,11 +24,21 @@ export type Decision = {
 export function makeDecision(input: { lead: any; websiteReport: any }) {
 
    const { lead, websiteReport } = input;
-  const websiteValidation = validateBusinessWebsiteForLead(lead.website);
-  if (!websiteValidation.valid || !websiteValidation.normalizedUrl) {
+  const gate = validateLeadValidationGate({
+    websiteUrl: lead.website,
+    name: lead.companyName ?? lead.name,
+    industry: lead.industry,
+    email: lead.email,
+    phone: lead.phone,
+    requireContact: true,
+  });
+
+  if (!gate.valid || !gate.normalizedUrl) {
     return {
       action: "SKIP",
-      reason: websiteValidation.reason,
+      reason: gate.failedCondition
+        ? `Lead validation gate failed (condition ${gate.failedCondition}): ${gate.reason}`
+        : gate.reason,
       confidence: 1,
       messageType: "GENERIC",
       delayMs: 0,
@@ -37,7 +47,7 @@ export function makeDecision(input: { lead: any; websiteReport: any }) {
 
   const emailValidation = validateBusinessEmailForWebsite(
     lead.email,
-    websiteValidation.normalizedUrl,
+    gate.normalizedUrl,
   );
   if (!emailValidation.valid) {
     return {
@@ -48,10 +58,24 @@ export function makeDecision(input: { lead: any; websiteReport: any }) {
       delayMs: 0,
     };
   }
+
+  if (
+    lead.qualityStatus &&
+    lead.qualityStatus !== "premium" &&
+    lead.qualityStatus !== "low_priority"
+  ) {
+    return {
+      action: "SKIP",
+      reason: `Lead quality score ${lead.quality_score ?? "unknown"} — not eligible for outreach`,
+      confidence: 1,
+      messageType: "GENERIC",
+      delayMs: 0,
+    };
+  }
   
   // A verified website plus a domain-matched business email can proceed.
   // Intelligence score is informational only after validation succeeds.
-  if (emailValidation.normalizedEmail && websiteValidation.normalizedUrl) {
+  if (emailValidation.normalizedEmail && gate.normalizedUrl) {
     const score =
       (websiteReport.performance +
         websiteReport.seo +

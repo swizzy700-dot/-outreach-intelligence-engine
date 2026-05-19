@@ -8,6 +8,7 @@ import {
   OutreachRateLimiter,
 } from "./rateLimiter";
 import { validateBusinessEmailForWebsite } from "../lead-validation";
+import { shapeInsight } from "../generation/insightShaper";
 
 type OutreachStatus = "sent" | "failed" | "queued";
 type OutreachProvider = "gmail" | "smtp" | "sendgrid" | "mock";
@@ -296,13 +297,45 @@ async function sendWithControls(
   const email = input.contact.email ?? "";
 
   try {
+    // STEP 1: Wait for rate limiter
     await rateLimiter.waitForTurn();
+
+    // STEP 2: Generate polished outreach content
+    const insight = shapeInsight({
+  url: input.contact.url,
+  performanceScore: input.leadScore.score,
+  seoScore: input.leadScore.score,
+  uxScore: input.leadScore.score,
+  issues: [
+    "Website structure and messaging clarity",
+    "SEO visibility opportunities",
+    "Conversion optimisation potential",
+  ],
+  opportunities: [
+    "Improve search visibility",
+    "Increase conversion rate",
+  ],
+  businessImpactSummary:
+    "This is a light, friendly observation aimed at helping improve online presence rather than a technical audit.",
+});
+
+    // STEP 3: Build final email body
+    const refinedBody = [
+      insight.intro,
+      "",
+      insight.body,
+      "",
+      insight.cta,
+    ].join("\n");
+
+    // STEP 4: Send email
     const sendResult = await mailer.send({
       to: email,
-      subject: input.message.subject,
-      body: input.message.body,
+      subject: insight.subject || input.message.subject,
+      body: refinedBody,
     });
 
+    // STEP 5: Return success result
     return finalizeOutreachResult(
       {
         email,
@@ -317,6 +350,7 @@ async function sendWithControls(
       logFilePath,
     );
   } catch (error) {
+    // STEP 6: Return failure result
     return finalizeOutreachResult(
       {
         email,

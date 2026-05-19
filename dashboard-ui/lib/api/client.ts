@@ -43,12 +43,27 @@ export type CampaignStartPayload = {
 };
 
 export type CampaignStatus = {
-  status: "idle" | "running" | "stopped" | "completed";
+  status: "ready" | "idle" | "running" | "stopped" | "completed" | "no_leads";
   running: boolean;
 };
 
 export type LogsResponse = {
   logs: string[];
+};
+
+export type EventEmitterState = {
+  state: string;
+  nextActionIn?: number;
+  formatted?: string | null;
+};
+
+export type QueueState = {
+  isRunning: boolean;
+  totalJobs: number;
+  pendingJobs: number;
+  runningJobs: number;
+  completedJobs: number;
+  failedJobs: number;
 };
 
 /**
@@ -80,4 +95,12 @@ export async function getStatus() {
 
 export async function getLogs(): Promise<LogsResponse> {
   return request("/logs");
+}
+
+export async function getEventEmitterState(): Promise<EventEmitterState> {
+  return request("/event-emitter-state");
+}
+
+export async function getQueueState(): Promise<QueueState> {
+  return request("/queue-state");
 }

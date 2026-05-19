@@ -5,14 +5,33 @@ import { analyzeWebsite } from "./website.intelligence.engine";
 import { checkContactInfo } from "./contact.intelligence.engine";
 import { generateReport } from "./report.generator";
 import { queueEngine } from "./queue.engine";
+import { sendEmail } from "./email.sender";
 import { followUpEngine } from "./followup.engine";
 import { logger } from "./logger.service";
 import {
   validateBusinessEmailForWebsite,
   validateBusinessWebsiteForLead,
+  validateLeadValidationGate,
 } from "../../core/lead-validation";
+import {
+  FALLBACK_PROMOTION_THRESHOLD,
+  PREMIUM_BATCH_MAX,
+  PREMIUM_BATCH_MIN,
+  PREMIUM_SCORE_THRESHOLD,
+  scoreLeadQuality,
+} from "../../core/lead-quality";
 
-// Real-time event emitter with state management
+type ActiveSendClass = "premium_batch" | "promoted_fallback_batch";
+
+type PremiumBatchItem = {
+  website: string;
+  email: string;
+  subject: string;
+  body: string;
+  companyName: string;
+  quality_score: number;
+};
+
 class EventEmitter {
   private listeners: Map<string, Function[]> = new Map();
   private currentState: string = 'IDLE';
@@ -87,6 +106,86 @@ class EventEmitter {
 }
 
 const eventEmitter = new EventEmitter();
+
+function flushSendBatch(
+  batch: PremiumBatchItem[],
+  sendClass: ActiveSendClass,
+  addLog: (message: string) => void,
+): void {
+  if (!batch.length) return;
+
+  addLog(`[BATCH] ▶ Queuing ${batch.length} lead(s) [${sendClass}]`);
+
+  batch.forEach((item, index) => {
+    queueEngine.addJob({
+      id: `${item.website}-${Date.now()}-${index}`,
+      type: "SEND_EMAIL",
+      payload: {
+        to: item.email,
+        subject: item.subject,
+        body: item.body,
+        quality_score: item.quality_score,
+      },
+      runAt: Date.now() + 5000 + index * 3000,
+    });
+
+    try {
+      markDomainInCooldown(new URL(item.website).hostname);
+    } catch {}
+
+    followUpEngine.onEmailSent(item.website, item.email);
+
+    eventEmitter.emit("email_sent_success", {
+      website: item.website,
+      email: item.email,
+      quality_score: item.quality_score,
+      batch: true,
+    });
+  });
+
+  addLog(`[BATCH] ✅ ${batch.length} email(s) queued (${sendClass})`);
+}
+
+/** Production lock: exactly one send class per flush — never mixed. */
+function executeCycleBatchLock(
+  premiumBatch: PremiumBatchItem[],
+  fallbackInput: PremiumBatchItem[],
+  addLog: (message: string) => void,
+): ActiveSendClass | "none" {
+  if (premiumBatch.length >= PREMIUM_BATCH_MIN) {
+    const batch = premiumBatch.splice(
+      0,
+      Math.min(premiumBatch.length, PREMIUM_BATCH_MAX),
+    );
+    flushSendBatch(batch, "premium_batch", addLog);
+    return "premium_batch";
+  }
+
+  const eligibleFallback = fallbackInput
+    .filter((item) => item.quality_score >= FALLBACK_PROMOTION_THRESHOLD)
+    .sort((a, b) => b.quality_score - a.quality_score);
+
+  if (eligibleFallback.length > 0) {
+    const batch = eligibleFallback.slice(0, PREMIUM_BATCH_MAX);
+    const sentWebsites = new Set(batch.map((item) => item.website));
+    for (let index = fallbackInput.length - 1; index >= 0; index -= 1) {
+      if (sentWebsites.has(fallbackInput[index].website)) {
+        fallbackInput.splice(index, 1);
+      }
+    }
+    flushSendBatch(batch, "promoted_fallback_batch", addLog);
+    return "promoted_fallback_batch";
+  }
+
+  if (premiumBatch.length > 0) {
+    const batch = premiumBatch.splice(0, premiumBatch.length);
+    flushSendBatch(batch, "premium_batch", addLog);
+    return "premium_batch";
+  }
+
+  addLog("[BATCH] LOCK — no sendable batch this cycle");
+  return "none";
+}
 
 export function getEventEmitter() {
   return eventEmitter;
@@ -185,11 +284,47 @@ interface UnifiedLead {
 
 let campaignProcess: any = null;
 let logs: string[] = [];
-let status: "idle" | "running" | "stopped" | "completed" | "no_leads" = "idle";
+let status: "ready" | "idle" | "running" | "stopped" | "completed" | "no_leads" = "ready";
+let lastError: string | null = null;
+const processedLeads = new Set<string>();
+const PROCESSED_DOMAIN_COOLDOWN_MS = 30 * 60 * 1000;
+const processedDomains = new Map<string, number>();
+
+function isDomainInCooldown(hostname: string): boolean {
+  const lastProcessedAt = processedDomains.get(hostname);
+  if (!lastProcessedAt) return false;
+
+  if (Date.now() - lastProcessedAt >= PROCESSED_DOMAIN_COOLDOWN_MS) {
+    processedDomains.delete(hostname);
+    return false;
+  }
+
+  return true;
+}
+
+function markDomainInCooldown(hostname: string): void {
+  processedDomains.set(hostname, Date.now());
+}
+let campaignAbortController: AbortController | null = null;
+let campaignLoopPromise: Promise<void> | null = null;
+let queueWorkerStarted = false;
+
+// Export status getter for controllers
+export function getCampaignStatus() {
+  return status;
+}
+
+export function setCampaignStatus(newStatus: "ready" | "idle" | "running" | "stopped" | "completed" | "no_leads") {
+  status = newStatus;
+}
+
+export function getLastError() {
+  return lastError;
+}
 
 const MAX_LOGS = 200;
 
-function addLog(message: string) {
+export function addLog(message: string) {
   logs.push(message);
 
   if (logs.length > MAX_LOGS) {
@@ -199,9 +334,36 @@ function addLog(message: string) {
   console.log(message);
 }
 
+addLog(`[CAMPAIGN] ✅ Engine initialized (ready state)`);
+eventEmitter.setCurrentState('READY');
+
+const sleep = (ms: number) =>
+  new Promise((resolve, reject) => {
+    const signal = campaignAbortController?.signal;
+    if (signal?.aborted) return reject(new Error("aborted"));
+    const t = setTimeout(() => {
+      resolve(undefined);
+    }, ms);
+
+    if (signal) {
+      signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(t);
+          reject(new Error("aborted"));
+        },
+        { once: true },
+      );
+    }
+  });
+
 export const campaignService = {
+  isRunning: false,
   async start(config: any) {
-    if (status === "running") {
+    addLog(`[CAMPAIGN] ▶ START_REQUEST: Received campaign start request`);
+
+    if (this.isRunning && status === "running") {
+      addLog(`[CAMPAIGN] ⚠️  Already running - rejecting duplicate start`);
       return {
         status: "ALREADY_RUNNING",
         message: "Campaign is already running",
@@ -209,369 +371,99 @@ export const campaignService = {
       };
     }
 
-    // AUTO RECOVERY: If service is stopped, attempt reinitialisation
+    if (this.isRunning && status !== "running") {
+      addLog(`[CAMPAIGN] ⚠️  Invalid engine state detected before start: isRunning=true, status=${status}. Resetting state.`);
+      this.isRunning = false;
+    }
+
+    // Dashboard config must be the authoritative runtime config.
+    // Reject starts that do not provide explicit country and maxLeads.
+    if (!config?.config || !config.config.country || typeof config.config.maxLeads !== 'number') {
+      lastError = "Missing authoritative campaign config - country and maxLeads required";
+      addLog("[START] " + lastError);
+      addLog(`[CAMPAIGN] Invalid config - country: ${config?.config?.country}, maxLeads: ${config?.config?.maxLeads}`);
+      return {
+        status: "FAILED",
+        message: "Campaign start requires full config from dashboard (country and maxLeads)",
+        retryable: false,
+      };
+    }
+
+    // Clear error on successful start
+    lastError = null;
+    this.isRunning = true;
+
+    // AUTO RECOVERY: If service was stopped, attempt reinitialisation before entering running state
     if (status === "stopped") {
-      addLog(`[SERVICE RECOVERY] Service stopped detected - attempting reinitialisation...`);
-      
+      addLog(`[SERVICE RECOVERY] Service stopped detected - attempting reinitialisation before start...`);
       try {
-        // Reinitialise all services
         await this.reinitialiseServices();
         addLog(`[SERVICE RECOVERY] ✅ Reinitialisation succeeded`);
       } catch (error: any) {
-        addLog(`[SERVICE RECOVERY] ❌ Reinitialisation failed: ${error.message}`);
-        throw new Error(`Service recovery failed: ${error.message}`);
+        lastError = error?.message || "Service recovery failed";
+        addLog(`[SERVICE RECOVERY] ❌ Reinitialisation failed: ${lastError}`);
+        throw new Error(lastError ?? "Unknown error");
       }
     }
 
     status = "running";
-    logs = [];
-
-// RULE ENGINE
-const ruleDecision = evaluateRules(config.config || {});
-
-if (!ruleDecision.allowed) {
-  status = "stopped";
-  addLog(`[RULE ENGINE BLOCKED] ${ruleDecision.reason}`);
-  
-  // Return proper response instead of undefined
-  return {
-    status: "FAILED",
-    message: ruleDecision.reason || "Campaign blocked by rule engine",
-    data: null,
-    retryable: false
-  };
-}
-
-addLog(`[RULE ENGINE PASSED] ${ruleDecision.reason}`);
-
-    // DISCOVERY GATE
-    status = "running";
-    eventEmitter.setCurrentState('DISCOVERING', Date.now() + 30000); // 30s for discovery
-    addLog(`[DISCOVERY GATE] Starting Open Web SERP discovery...`);
-    eventEmitter.emit('discovery_active', { 
-      stage: 'DISCOVERING',
-      country: config.config?.country, 
-      industries: config.config?.industries 
-    });
+    eventEmitter.setCurrentState('RUNNING');
+    addLog(`[CAMPAIGN] ▶ Campaign status set to running`);
+    addLog(`[CAMPAIGN] ✅ Config validated - starting engine`);
     
-    const { discoverRealLeads } = await import("../../core/real-discovery.service.js");
-    
-    // Use user-selected values from dashboard, no fallbacks
-    const campaignCountry = config.config?.country;
-    const campaignCity = config.config?.city;
-    const campaignIndustries: string[] = config.config?.industries || [];
-    const campaignMaxLeads = config.config?.maxLeads;
-    
-    addLog(`[CONFIG] Country: ${campaignCountry || 'Not selected'}`);
-    addLog(`[CONFIG] City: ${campaignCity || 'Not selected'}`);
-    addLog(`[CONFIG] Industries: ${campaignIndustries?.join(', ') || 'Not selected'}`);
-    addLog(`[CONFIG] Max Leads: ${campaignMaxLeads || 'Not selected'}`);
-    addLog(`[DISCOVERY] Using dashboard-selected values`);
-    
-    let discoveredLeads: any[] = [];
-    try {
-      const discoveryResult = await discoverRealLeads({
-        country: campaignCountry,
-        city: campaignCity,
-        industries: campaignIndustries || [],
-        maxLeads: campaignMaxLeads
-      });
+    // Setup abort controller to allow immediate cancellation of async waits/loops
+    campaignAbortController = new AbortController();
+    addLog(`[CAMPAIGN] AbortController initialized for safe cancellation`);
 
-      discoveredLeads = Array.isArray(discoveryResult) ? discoveryResult : [];
-    } catch (error: any) {
-      const reason = error?.message || "Unknown discovery error";
-      addLog(`[DISCOVERY GATE] ❌ DISCOVERY_FAILED: ${reason}`);
-      eventEmitter.emit('discovery_completed', {
-        leadsFound: 0,
-        country: campaignCountry,
-        industries: campaignIndustries || []
-      });
-      status = "no_leads";
-      return {
-        status: "NO_LEADS_FOUND",
-        message: `Discovery failed gracefully: ${reason}`,
-        leads: [],
-        retryable: true
-      };
-    }
-    
-    // Emit discovery completed event
-    eventEmitter.emit('discovery_completed', { 
-      leadsFound: discoveredLeads.length,
-      country: campaignCountry,
-      industries: campaignIndustries || []
-    });
-    
-    if (!Array.isArray(discoveredLeads) || discoveredLeads.length === 0) {
-      const errorMsg = `No leads found for selected target: ${config.config?.country || 'Unknown'}${config.config?.city ? `, ${config.config.city}` : ''}`;
-      addLog(`[NO_LEADS] ${errorMsg}`);
-      addLog(`[SYSTEM] Campaign engine remains running - waiting for data`);
-      status = "no_leads"; // New status for dashboard
-      return {
-        status: "NO_LEADS_FOUND",
-        message: errorMsg,
-        leads: [],
-        retryable: true
-      };
-    }
-    
-    // PROCESS EACH LEAD - Use validated email from contact check
-    const leads: UnifiedLead[] = [];
-    for (const discoveredLead of discoveredLeads) {
-      const rawWebsite = (discoveredLead as any).website || (discoveredLead as any).url;
-      const websiteValidation = validateBusinessWebsiteForLead(rawWebsite, {
-        name: (discoveredLead as any).companyName,
-        industry: (discoveredLead as any).industry,
-      });
-
-      if (!websiteValidation.valid || !websiteValidation.normalizedUrl) {
-        addLog(
-          `[VALIDATION GATE] ❌ INVALID_WEBSITE: ${rawWebsite || "missing"} - ${websiteValidation.reason}`,
-        );
-        continue;
-      }
-
-      const website = websiteValidation.normalizedUrl;
-      
-      // VALIDATION GATE - Extract real email
-      eventEmitter.setCurrentState('VALIDATING', Date.now() + 10000); // 10s for validation
-      eventEmitter.emit('validating_contact', { website });
-      const contactCheck = await checkContactInfo(website);
-      
-      const candidateEmails = [
-        (discoveredLead as any).email,
-        ...(contactCheck.emails || []),
-      ].filter((value): value is string => typeof value === "string" && value.trim().length > 0);
-
-      let email: string | undefined;
-      for (const candidateEmail of candidateEmails) {
-        const emailValidation = validateBusinessEmailForWebsite(candidateEmail, website);
-        if (emailValidation.valid && emailValidation.normalizedEmail) {
-          email = emailValidation.normalizedEmail;
-          break;
+    // Start the queue worker under campaign lifecycle ownership if not already running
+    if (!queueWorkerStarted) {
+      addLog(`[CAMPAIGN] Initializing queue worker`);
+      queueEngine.startWorker(async (job) => {
+        if (job.type !== "SEND_EMAIL") {
+          logger.info(`[QUEUE] Skipping unsupported job type: ${job.type}`);
+          return;
         }
-        addLog(
-          `[EMAIL FILTER] ❌ REJECTED: ${candidateEmail} - ${emailValidation.reason}`,
-        );
-      }
-      
-      if (!email) {
-        const reason = contactCheck.reason || 'No domain-matched business email found';
-        eventEmitter.emit('no_contact_found', { website, reason });
-        addLog(`[VALIDATION GATE] ❌ NO_VALID_EMAIL: ${website} - ${reason}`);
-        continue;
-      }
-      
-      eventEmitter.emit('email_detected', { website, email });
-      addLog(`[VALIDATION GATE] ✅ CONTACT_CONFIRMED: ${website} - ${email}`);
-      
-      // Create unified lead with validated email
-      leads.push({
-        id: (discoveredLead as any).id || website,
-        url: website,
-        website: website,
-        email: email,
-        companyName: (discoveredLead as any).companyName,
-        industry: (discoveredLead as any).industry,
-        country: config.config?.country?.slice(0, 2).toUpperCase() || "US",
-        location: (discoveredLead as any).location
+
+        addLog(`[QUEUE] Processing job: ${job.id}`);
+        const result = await sendEmail(job.payload);
+        if (!result.success) {
+          addLog(`[QUEUE] ❌ Email send failed: ${result.error}`);
+          throw new Error(result.error);
+        }
+
+        addLog(`[QUEUE] ✅ Email sent for job ${job.id}: ${result.messageId}`);
+        logger.info(`[QUEUE] Email sent for job ${job.id}: ${result.messageId}`);
       });
-    }
-    
-    addLog(`[DISCOVERY] Found ${leads.length} real leads to process`);
-
-    if (leads.length === 0) {
-      const errorMsg = "No discovered websites passed business website and email validation";
-      addLog(`[NO_LEADS] ${errorMsg}`);
-      status = "no_leads";
-      eventEmitter.setCurrentState('WAITING_FOR_DATA');
-      return {
-        status: "NO_VALID_LEADS_FOUND",
-        message: errorMsg,
-        leads: [],
-        retryable: true
-      };
+      queueWorkerStarted = true;
+      addLog(`[CAMPAIGN] Queue worker started`);
     }
 
-    addLog(`[SYSTEM] Processing ${leads.length} leads`);
-
-    // PROCESS EACH LEAD
-    for (const lead of leads) {
+    addLog(`[CAMPAIGN] ▶ Starting campaign loop`);
+    campaignLoopPromise = (async () => {
       try {
-        const websiteValidation = validateBusinessWebsiteForLead(lead.website || lead.url, {
-          name: lead.companyName,
-          industry: lead.industry,
-        });
-
-        if (!websiteValidation.valid || !websiteValidation.normalizedUrl) {
-          addLog(
-            `[SKIPPED] Invalid website/url for ${lead.id}: ${websiteValidation.reason}`,
-          );
-          continue;
-        }
-
-        const website = websiteValidation.normalizedUrl;
-        const emailValidation = validateBusinessEmailForWebsite(lead.email, website);
-
-        if (!emailValidation.valid || !emailValidation.normalizedEmail) {
-          eventEmitter.emit('no_contact_found', { website, reason: emailValidation.reason });
-          addLog(`[VALIDATION GATE] ❌ INVALID_EMAIL: ${website} - ${emailValidation.reason}`);
-          continue;
-        }
-
-        const email = emailValidation.normalizedEmail;
-
-        addLog(`[LEAD START] ${website}`);
-        eventEmitter.emit('website_found', { website, companyName: lead.companyName });
-        eventEmitter.emit('email_detected', { website, email });
-        addLog(`[VALIDATION GATE] ✅ LEAD_VALIDATED: ${website} - ${email}`);
-
-        // INTELLIGENCE GATE
-        eventEmitter.setCurrentState('ANALYZING', Date.now() + 15000); // 15s for analysis
-        eventEmitter.emit('lighthouse_started', { website });
-        const scanResult = await analyzeWebsite(website);
-        eventEmitter.emit('lighthouse_completed', { 
-          website, 
-          performance: scanResult.performance,
-          seo: scanResult.seo 
-        });
-
-        const validIssues = scanResult.issues.filter(
-          (issue): issue is string => Boolean(issue)
-        );
-
-        // Generate structured insight report
-        const report = generateReport({
-          url: website,
-          performance: scanResult.performance,
-          seo: scanResult.seo,
-          accessibility: scanResult.accessibility,
-          bestPractices: scanResult.bestPractices,
-          issues: validIssues,
-        });
-        
-        // Calculate intelligence score
-        const intelligenceScore = Math.round(
-          (scanResult.performance * 0.4) + 
-          (scanResult.seo * 0.3) + 
-          (scanResult.accessibility * 0.2) + 
-          (scanResult.bestPractices * 0.1)
-        );
-        
-        eventEmitter.emit('intelligence_complete', {
-          website,
-          intelligenceScore,
-          performance: scanResult.performance,
-          seo: scanResult.seo,
-          accessibility: scanResult.accessibility,
-          bestPractices: scanResult.bestPractices,
-          issuesCount: validIssues.length,
-          outreachAngle: report.outreachAngle
-        });
-        
-        addLog(`[INTELLIGENCE GATE] ✅ ANALYSIS_COMPLETE: ${website} - Score: ${intelligenceScore}`);
-
-        const decision = makeDecision({
-          lead: {
-            ...lead,
-            website,
-            email,
-          },
-          websiteReport: scanResult,
-        });
-
-        eventEmitter.emit('ai_analysis_done', {
-          website,
-          decision: decision.action,
-          reason: decision.reason,
-        });
-        addLog(`[DECISION GATE] ${decision.action}: ${website} - ${decision.reason}`);
-
-        if (decision.action !== "SEND") {
-          eventEmitter.emit('outreach_rejected', { website, reason: decision.reason });
-          addLog(`[OUTREACH GATE] ❌ REJECTED: ${website} - ${decision.reason}`);
-          continue;
-        }
-
-        // OUTREACH GATE - CRITICAL: MUST EXECUTE
-        eventEmitter.setCurrentState('SENDING_OUTREACH', Date.now() + 5000); // 5s for outreach
-        eventEmitter.emit('outreach_initiated', { 
-          website, 
-          email, 
-          intelligenceScore: Math.round((scanResult.performance * 0.4) + (scanResult.seo * 0.3) + (scanResult.accessibility * 0.2) + (scanResult.bestPractices * 0.1))
-        });
-        
-        try {
-          const finalEmailValidation = validateBusinessEmailForWebsite(email, website);
-          if (!finalEmailValidation.valid || !finalEmailValidation.normalizedEmail) {
-            eventEmitter.emit('outreach_rejected', { 
-              website, 
-              reason: finalEmailValidation.reason 
-            });
-            addLog(`[OUTREACH GATE] ❌ FINAL_GUARD_REJECTED: ${website} - ${finalEmailValidation.reason}`);
-            continue;
-          }
-
-          // MESSAGE
-          eventEmitter.emit('outreach_generated', { website });
-          eventEmitter.emit('email_generated', { website, email });
-          const message = generateMessage({
-            companyName: lead.companyName || "Unknown Company",
-            website,
-            industry: lead.industry || "business",
-            issue: report.weaknesses?.[0] || "website performance",
-            report,
-          });
-
-          // QUEUE EMAIL - GUARANTEED EXECUTION
-          queueEngine.addJob({
-            id: `${lead.id || Date.now()}-email-1`,
-            type: "SEND_EMAIL",
-            payload: {
-              to: finalEmailValidation.normalizedEmail,
-              subject: message.subject,
-              body: message.body,
-            },
-            runAt: Date.now() + Math.max(0, decision.delayMs || 5000),
-          });
-          
-          eventEmitter.emit('email_sent_success', {
-            website,
-            email: finalEmailValidation.normalizedEmail,
-          });
-          addLog(`[OUTREACH GATE] ✅ EMAIL_QUEUED: ${website} - ${finalEmailValidation.normalizedEmail}`);
-        } catch (error: any) {
-          eventEmitter.emit('email_sent_failed', { 
-            website, 
-            email, 
-            reason: error?.message || 'Unknown error during email queuing' 
-          });
-          addLog(`[OUTREACH GATE] ❌ EMAIL_SENT_FAILED: ${website} - ${error}`);
-          // Continue to next lead - system is NOT broken
-        }
-
-        // FOLLOW-UP
-        followUpEngine.onEmailSent(
-          lead.id || `${Date.now()}`,
-          email
-        );
-
-        addLog(`[QUEUED] ${website}`);
-
-        await new Promise((r) => setTimeout(r, 1000));
+        await this.runRealCampaignEngine(config);
       } catch (err: any) {
-        addLog(`[ERROR] ${lead.url || lead.website} → ${err.message}`);
+        lastError = err?.message || "Unknown campaign error";
+        addLog(`[CAMPAIGN LOOP ERROR] ${lastError}`);
       }
-    }
+    })();
 
-    status = "completed";
-    eventEmitter.setCurrentState('COMPLETED'); // Final state
-    addLog(`[CAMPAIGN COMPLETED]`);
+    // Clear processed leads tracking for new campaign
+    processedLeads.clear();
+
+    logs = [];
+    addLog(`[CAMPAIGN] ✅ Campaign started and ready for discovery`);
+    
+    // RETURN SUCCESS IMMEDIATELY - Background loop handles the rest
     return {
-      status: "COMPLETED",
-      message: "Campaign completed",
-      leadsProcessed: leads.length,
-      retryable: false,
+      status: "SUCCESS",
+      message: "Campaign started successfully - processing in background",
+      data: {
+        country: config.config?.country,
+        industries: config.config?.industries,
+        maxLeads: config.config?.maxLeads,
+      },
+      retryable: false
     };
   },
 
@@ -605,50 +497,465 @@ addLog(`[RULE ENGINE PASSED] ${ruleDecision.reason}`);
     addLog(`[SERVICE RECOVERY] All services reinitialised successfully`);
   },
 
+  async runRealCampaignEngine(config: any) {
+    addLog(`[CAMPAIGN] ▶ Campaign loop started`);
+
+    while (this.isRunning && status === "running" && !campaignAbortController?.signal.aborted) {
+      try {
+        eventEmitter.setCurrentState('DISCOVERING', Date.now() + 30000);
+        eventEmitter.emit('search_started', {
+          country: config.config?.country,
+          industries: config.config?.industries || [],
+        });
+        eventEmitter.emit('discovery_active', {
+          country: config.config?.country,
+          industries: config.config?.industries || [],
+        });
+        // CHECK STATUS BEFORE EVERY ITERATION
+        if (status !== "running" || !this.isRunning) {
+          addLog(`[LOOP] Status check: stopping (status=${status}, isRunning=${this.isRunning})`);
+          break;
+        }
+
+        // 1. RULE CHECK (optional if already done in start)
+
+        // 2. DISCOVERY
+        const { discoverRealLeads } = await import("../../core/real-discovery.service.js");
+
+        // CHECK STATUS BEFORE DISCOVERY
+        if (status !== "running") {
+          addLog(`[LOOP] Aborting discovery - status changed to ${status}`);
+          break;
+        }
+
+        addLog(`[CAMPAIGN] ▶ Lead discovery started`);
+        const discoveryResult = await discoverRealLeads({
+          country: config.config?.country,
+          city: config.config?.city,
+          industries: config.config?.industries || [],
+          maxLeads: config.config?.maxLeads,
+        }, campaignAbortController?.signal);
+
+        // CHECK STATUS AFTER DISCOVERY
+        if (status !== "running") {
+          addLog(`[LOOP] Aborting after discovery - status changed to ${status}`);
+          break;
+        }
+
+        let leads = Array.isArray(discoveryResult) ? discoveryResult : [];
+
+        const { MIN_CYCLE_DOMAINS: minDiscoveryYield } = await import(
+          "../../core/real-discovery.service.js"
+        );
+
+        if (leads.length < minDiscoveryYield) {
+          addLog(
+            `[YIELD LOCK] ${leads.length}/${minDiscoveryYield} domains — INVALID cycle, re-running discovery immediately`,
+          );
+          const retryResult = await discoverRealLeads(
+            {
+              country: config.config?.country,
+              city: config.config?.city,
+              industries: config.config?.industries || [],
+              maxLeads: config.config?.maxLeads,
+            },
+            campaignAbortController?.signal,
+          );
+          leads = Array.isArray(retryResult) ? retryResult : [];
+        }
+
+        if (leads.length < minDiscoveryYield) {
+          addLog(
+            `[YIELD LOCK] Still ${leads.length}/${minDiscoveryYield} after hard lock — holding pipeline, expanding discovery`,
+          );
+          await sleep(2000);
+          continue;
+        }
+
+        if (!leads.length) {
+          addLog("[LOOP] Discovery returned no leads — expanding search immediately");
+          await sleep(2000);
+          continue;
+        }
+
+        addLog(`[LOOP] DISCOVERY → ${leads.length} raw candidate(s)`);
+
+        const premiumBatch: PremiumBatchItem[] = [];
+        const fallbackInput: PremiumBatchItem[] = [];
+        let rejectedCount = 0;
+        let fallbackInputCount = 0;
+
+        // SCORING → DEDUPLICATION → BATCH FORMATION → EMAIL QUEUE
+        for (const lead of leads) {
+          // CHECK STATUS BEFORE PROCESSING EACH LEAD
+          if (!this.isRunning || status !== "running" || campaignAbortController?.signal.aborted) {
+            addLog(`[LOOP] Stopping lead processing - status=${status}`);
+            break;
+          }
+
+          try {
+            // VALIDATION & CONTACT CHECK
+            const rawWebsite = (lead as any).website || (lead as any).url;
+            const websiteValidation = validateBusinessWebsiteForLead(rawWebsite, {
+              name: (lead as any).companyName,
+              industry: (lead as any).industry,
+            });
+
+            if (!websiteValidation.valid || !websiteValidation.normalizedUrl) {
+              continue;
+            }
+
+            const website = websiteValidation.normalizedUrl;
+
+            let hostnameKey = "";
+            try {
+              hostnameKey = new URL(website).hostname;
+              if (isDomainInCooldown(hostnameKey)) {
+                continue;
+              }
+            } catch {}
+
+            // Get contact info
+            const contactCheck = await checkContactInfo(website);
+            const candidateEmails = [
+              (lead as any).email,
+              ...(contactCheck.emails || []),
+            ].filter((value): value is string => typeof value === "string" && value.trim().length > 0);
+
+            let email: string | undefined;
+            for (const candidateEmail of candidateEmails) {
+              const emailValidation = validateBusinessEmailForWebsite(candidateEmail, website);
+              if (emailValidation.valid && emailValidation.normalizedEmail) {
+                email = emailValidation.normalizedEmail;
+                break;
+              }
+            }
+
+            if (!email) {
+              continue;
+            }
+
+            const leadGate = validateLeadValidationGate({
+              websiteUrl: website,
+              name: (lead as any).companyName,
+              industry: (lead as any).industry,
+              email,
+              phone: (lead as any).phone,
+              requireContact: true,
+              gateMode: "send",
+            });
+
+            if (!leadGate.valid) {
+              addLog(
+                `[LOOP] ❌ LEAD_GATE_REJECTED: ${website} - condition ${leadGate.failedCondition ?? "?"}: ${leadGate.reason}`,
+              );
+              rejectedCount += 1;
+              continue;
+            }
+
+            const quality = scoreLeadQuality({
+              websiteUrl: website,
+              companyName: (lead as any).companyName,
+              industry: (lead as any).industry,
+              gatePassed: true,
+              hasVerifiedEmail: true,
+              contactSourcePages: contactCheck.sourcePages,
+              phone: (lead as any).phone,
+            });
+
+            if (
+              quality.status === "rejected" ||
+              quality.quality_score < FALLBACK_PROMOTION_THRESHOLD
+            ) {
+              rejectedCount += 1;
+              continue;
+            }
+
+            const isPremiumLead =
+              quality.status === "premium" &&
+              quality.quality_score >= PREMIUM_SCORE_THRESHOLD;
+            const isFallbackInput =
+              !isPremiumLead &&
+              quality.quality_score >= FALLBACK_PROMOTION_THRESHOLD;
+
+            if (!isPremiumLead && !isFallbackInput) {
+              rejectedCount += 1;
+              continue;
+            }
+
+            if (isFallbackInput) {
+              fallbackInputCount += 1;
+            }
+
+            eventEmitter.emit('email_detected', { website, email, quality_score: quality.quality_score });
+            addLog(`[LOOP] ✅ CONTACT_CONFIRMED: ${website} - ${email}`);
+
+            // INTELLIGENCE GATE
+            eventEmitter.setCurrentState('ANALYZING', Date.now() + 15000);
+            eventEmitter.emit('lighthouse_started', { website });
+            const scanResult = await analyzeWebsite(website);
+            eventEmitter.emit('lighthouse_completed', {
+              website,
+              performance: scanResult.performance,
+              seo: scanResult.seo
+            });
+
+            const validIssues = scanResult.issues.filter(
+              (issue): issue is string => Boolean(issue)
+            );
+
+            const report = generateReport({
+              url: website,
+              performance: scanResult.performance,
+              seo: scanResult.seo,
+              accessibility: scanResult.accessibility,
+              bestPractices: scanResult.bestPractices,
+              issues: validIssues,
+            });
+
+            const intelligenceScore = Math.round(
+              (scanResult.performance * 0.4) +
+              (scanResult.seo * 0.3) +
+              (scanResult.accessibility * 0.2) +
+              (scanResult.bestPractices * 0.1)
+            );
+
+            eventEmitter.emit('intelligence_complete', {
+              website,
+              intelligenceScore,
+              performance: scanResult.performance,
+              seo: scanResult.seo,
+              accessibility: scanResult.accessibility,
+              bestPractices: scanResult.bestPractices,
+              issuesCount: validIssues.length,
+              outreachAngle: report.outreachAngle
+            });
+
+            // DECISION
+            const decision = makeDecision({
+              lead: {
+                ...lead,
+                website,
+                email,
+                quality_score: quality.quality_score,
+                qualityStatus: isPremiumLead ? "premium" : "low_priority",
+              },
+              websiteReport: scanResult,
+            });
+
+            eventEmitter.emit('ai_analysis_done', {
+              website,
+              decision: decision.action,
+              reason: decision.reason,
+            });
+
+            if (decision.action !== "SEND") {
+              eventEmitter.emit('outreach_rejected', { website, reason: decision.reason });
+              continue;
+            }
+
+            // OUTREACH GATE
+            eventEmitter.setCurrentState('SENDING_OUTREACH', Date.now() + 5000);
+            eventEmitter.emit('outreach_initiated', {
+              website,
+              email,
+              intelligenceScore,
+            });
+
+            try {
+              const finalEmailValidation = validateBusinessEmailForWebsite(email, website);
+              if (!finalEmailValidation.valid || !finalEmailValidation.normalizedEmail) {
+                eventEmitter.emit('outreach_rejected', {
+                  website,
+                  reason: finalEmailValidation.reason
+                });
+                continue;
+              }
+
+              // MESSAGE
+              eventEmitter.emit('outreach_generated', { website });
+              const message = generateMessage({
+                website,
+                industry: (lead as any).industry || "business",
+                issue: report.weaknesses?.[0] || "website performance",
+                report,
+              });
+
+              const stagedItem: PremiumBatchItem = {
+                website,
+                email: finalEmailValidation.normalizedEmail,
+                subject: message.subject,
+                body: message.body,
+                companyName: (lead as any).companyName || website,
+                quality_score: quality.quality_score,
+              };
+
+              if (isPremiumLead) {
+                premiumBatch.push(stagedItem);
+                addLog(
+                  `[LOOP] ✅ PREMIUM_STAGED: ${website} (score ${quality.quality_score})`,
+                );
+              } else {
+                fallbackInput.push(stagedItem);
+              }
+
+              if (premiumBatch.length >= PREMIUM_BATCH_MIN) {
+                const chunk = premiumBatch.splice(
+                  0,
+                  Math.min(premiumBatch.length, PREMIUM_BATCH_MAX),
+                );
+                flushSendBatch(chunk, "premium_batch", addLog);
+              }
+            } catch (error: any) {
+              eventEmitter.emit('email_sent_failed', {
+                website,
+                email,
+                reason: error?.message || 'Unknown error'
+              });
+              addLog(`[LOOP] ❌ EMAIL_FAILED: ${website} - ${error?.message}`);
+            }
+
+            await new Promise((r) => setTimeout(r, 500));
+          } catch (err: any) {
+            addLog(`[ERROR] Processing lead - ${err.message}`);
+          }
+        }
+
+        const sendClass = executeCycleBatchLock(
+          premiumBatch,
+          fallbackInput,
+          addLog,
+        );
+
+        addLog(
+          `[LOOP] Cycle lock — rejected: ${rejectedCount}, fallback_input: ${fallbackInputCount}, send_class: ${sendClass}`,
+        );
+
+        // CHECK STATUS BEFORE COOLDOWN
+        if (status !== "running") {
+          addLog(`[LOOP] Stopping before cooldown - status=${status}`);
+          break;
+        }
+
+        // 4. COOLDOWN
+        addLog("[LOOP] Cycle complete");
+        await sleep(3000);
+      } catch (err: any) {
+        addLog(`[LOOP ERROR] ${err.message}`);
+        await sleep(5000);
+      }
+    }
+
+    if (this.isRunning) {
+      this.isRunning = false;
+      addLog(`[CAMPAIGN] ▶ Loop exited and isRunning reset to false`);
+    }
+
+    if (status === "running") {
+      status = "idle";
+      addLog(`[CAMPAIGN] ▶ Loop exited unexpectedly; resetting status to idle`);
+    }
+
+    eventEmitter.setCurrentState('IDLE');
+    campaignLoopPromise = null;
+    addLog(`[LOOP] Campaign loop exited cleanly (status=${status}, isRunning=${this.isRunning})`);
+  },
+
   stop() {
-    // Cancel ALL running tasks immediately
-    status = "stopped";
-    eventEmitter.setCurrentState('STOPPED'); // Hard stop state
-    addLog(`[STOP] Initiating immediate campaign shutdown...`);
-    
-    // Cancel any ongoing lead discovery
+    addLog("[STOP] ===== CAMPAIGN STOP INITIATED =====");
+
+    // 1. IMMEDIATE STATE UPDATE (must be first)
+    this.isRunning = false;
+    status = "idle";
+    lastError = null;
+    eventEmitter.setCurrentState('IDLE');
+    addLog("[STOP] ✓ Status set to idle");
+
+    // 2. ABORT ALL ASYNC OPERATIONS
+    addLog("[STOP] Aborting all async operations...");
+    if (campaignAbortController) {
+      try { campaignAbortController.abort(); } catch (e) {}
+      campaignAbortController = null;
+    }
+    addLog("[STOP] ✓ Abort signal sent");
+
+    // 3. CLEAR CAMPAIGN LOOP PROMISE (exit loop on next iteration)
+    if (campaignLoopPromise) {
+      campaignLoopPromise = null;
+    }
+    addLog("[STOP] ✓ Campaign loop promise cleared");
+
+    // 4. CLEAR ALL COUNTDOWN/TIMERS
+    try {
+      if (eventEmitter['countdownInterval']) {
+        clearInterval(eventEmitter['countdownInterval']);
+        eventEmitter['countdownInterval'] = undefined;
+      }
+    } catch (e) {}
+    addLog("[STOP] ✓ Countdown intervals cleared");
+
+    // 5. KILL ANY SPAWNED PROCESSES
     if (campaignProcess) {
-      campaignProcess.kill("SIGTERM");
+      try {
+        campaignProcess.kill?.("SIGTERM");
+      } catch (e) {}
       campaignProcess = null;
     }
-    
-    // Clear email queue
+    addLog("[STOP] ✓ Campaign process terminated");
+
+    // 6. STOP AND CLEAR QUEUE (prevent orphaned email jobs)
+    addLog("[STOP] Stopping queue engine...");
     try {
+      queueEngine.stop();
       queueEngine.clear();
-      addLog(`[STOP] Email queue cleared`);
-    } catch (error) {
-      addLog(`[STOP] Error clearing queue: ${error}`);
+      addLog("[STOP] ✓ Queue engine stopped and all pending jobs cleared");
+    } catch (err: any) {
+      addLog(`[STOP] ⚠️ Queue stop issue: ${err.message}`);
     }
-    
-    // Cancel follow-up engine
+
+    // 7. RESET QUEUE WORKER FLAG FOR NEXT CAMPAIGN
+    queueWorkerStarted = false;
+    addLog("[STOP] ✓ Queue worker flag reset");
+
+    // 8. STOP FOLLOW-UP ENGINE (cancel all retries/delays)
+    addLog("[STOP] Stopping follow-up engine...");
     try {
       followUpEngine.stopAll();
-      addLog(`[STOP] Follow-up engine stopped`);
-    } catch (error: any) {
-      addLog(`[STOP] Error stopping follow-up: ${error}`);
+      addLog("[STOP] ✓ Follow-up engine stopped");
+    } catch (err: any) {
+      addLog(`[STOP] ⚠️ Follow-up stop failed: ${err.message}`);
     }
-    
-    // Emit stop event for dashboard
-    eventEmitter.emit('campaign_stopped', { timestamp: Date.now() });
-    
-    addLog(`[STOP] Campaign stopped - all tasks cancelled`);
+
+    // 9. CLEAR STATE TRACKING
+    processedLeads.clear();
+    try { processedDomains.clear(); } catch (e) {}
+    addLog("[STOP] ✓ Lead tracking state cleared");
+
+    // 10. EMIT FINAL EVENTS
+    eventEmitter.setCurrentState('STOPPED');
+    eventEmitter.emit("campaign_stopped", {
+      timestamp: Date.now(),
+    });
+    addLog("[STOP] ✓ Final state events emitted");
+
+    // 11. FINAL CONFIRMATION
+    addLog("[STOP] ===== CAMPAIGN FULLY STOPPED =====");
+    addLog("[STOP] No further operations will execute");
   },
+
 
   getStatus() {
     return {
-      status,
-      running: status === "running",
+      status: status,
+      running: this.isRunning,
+      timestamp: Date.now(),
+      lastError: lastError,
     };
   },
 
-  getLogs() {
+  getLogs(): { logs: string[] } {
     return {
-      logs,
+      logs: logs,
     };
   },
 };

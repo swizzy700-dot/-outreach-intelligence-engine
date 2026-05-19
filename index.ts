@@ -289,7 +289,11 @@ function getHostname(url: string): string {
   }
 }
 
-void runCampaign().catch((error) => {
-  const message = error instanceof Error ? error.message : "unknown error";
-  console.log(`[ERROR] Campaign failed: ${message}`);
-});
+if (process.env.AUTO_START === 'true') {
+  void runCampaign().catch((error) => {
+    const message = error instanceof Error ? error.message : "unknown error";
+    console.log(`[ERROR] Campaign failed: ${message}`);
+  });
+} else {
+  console.log('[BOOT] AUTO_START disabled - engine remains IDLE');
+}

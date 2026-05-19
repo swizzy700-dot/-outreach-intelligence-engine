@@ -2,35 +2,35 @@ export type MessageTone = "soft" | "neutral" | "urgent";
 
 export const SUBJECTS_BY_TONE: Record<MessageTone, readonly string[]> = {
   soft: [
-    "Website optimization observation",
-    "A small website improvement idea",
-    "Quick note about your website",
+    "Quick thought about your website",
+    "Small idea for your website",
+    "Noticed something on your site",
   ],
   neutral: [
-    "Quick insight about your website performance",
-    "Potential conversion improvement opportunity for your site",
-    "Website optimization observation",
+    "Quick observation about your website",
+    "A small improvement idea for your site",
+    "Noticed something that may help your site",
   ],
   urgent: [
-    "Potential conversion improvement opportunity for your site",
-    "Quick insight about your website performance",
-    "Website performance and conversion opportunity",
+    "Quick insight on your website performance",
+    "Something that may be affecting your site",
+    "Website improvement opportunity",
   ],
 };
 
 export const GREETINGS_BY_TONE: Record<MessageTone, string> = {
-  soft: "Hi there,",
-  neutral: "Hi there,",
-  urgent: "Hi there,",
+  soft: "Hey, hope you're doing well,",
+  neutral: "Hi, I was just looking at your website,",
+  urgent: "Hi there, I had a quick look at your website,",
 };
 
 export const OFFER_BY_TONE: Record<MessageTone, string> = {
   soft:
-    "If useful, I can share a short breakdown of a few practical improvements that may help.",
+    "If it's helpful, I can share a few simple things I noticed that might improve performance or visibility.",
   neutral:
-    "If useful, I can share a concise breakdown of the specific improvements that could help.",
+    "If useful, I can quickly point out a few things that may help improve performance and conversions.",
   urgent:
-    "If useful, I can share a short, prioritized breakdown of the improvements that may create the quickest lift.",
+    "If helpful, I can send a short breakdown of the key issues and what you could fix for faster results.",
 };
 
 export const CLOSING = "Best regards,";

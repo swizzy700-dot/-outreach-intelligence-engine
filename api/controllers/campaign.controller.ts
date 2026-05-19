@@ -1,7 +1,8 @@
 import { Request, Response } from "express";
-import { campaignService } from "../services/campaign.service";
+import { campaignService, getEventEmitter } from "../services/campaign.service";
 import { validateCampaignStart } from "../validation";
 import { logger } from "../services/logger.service";
+import { queueEngine } from "../services/queue.engine";
 
 export const startCampaign = async (req: Request, res: Response) => {
   try {
@@ -90,6 +91,33 @@ export const getLogs = (_req: Request, res: Response) => {
     logger.error(`[CAMPAIGN] Failed to get logs: ${err.message}`);
     return res.status(500).json({
       error: "Failed to get campaign logs",
+      message: err.message,
+    });
+  }
+};
+
+export const getEventEmitterState = (_req: Request, res: Response) => {
+  try {
+    const eventEmitter = getEventEmitter();
+    const state = eventEmitter.getCurrentState();
+    return res.json(state);
+  } catch (err: any) {
+    logger.error(`[CAMPAIGN] Failed to get event emitter state: ${err.message}`);
+    return res.status(500).json({
+      error: "Failed to get event emitter state",
+      message: err.message,
+    });
+  }
+};
+
+export const getQueueState = (_req: Request, res: Response) => {
+  try {
+    const state = queueEngine.getState();
+    return res.json(state);
+  } catch (err: any) {
+    logger.error(`[CAMPAIGN] Failed to get queue state: ${err.message}`);
+    return res.status(500).json({
+      error: "Failed to get queue state",
       message: err.message,
     });
   }

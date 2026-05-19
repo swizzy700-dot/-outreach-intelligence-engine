@@ -61,19 +61,11 @@ const CORS_ORIGIN = process.env.CORS_ORIGIN || "http://localhost:3000";
 
 const app = express();
 
-queueEngine.startWorker(async (job: QueueJob) => {
-  if (job.type !== "SEND_EMAIL") {
-    logger.info(`[QUEUE] Skipping unsupported job type: ${job.type}`);
-    return;
-  }
-
-  const result = await sendEmail(job.payload);
-  if (!result.success) {
-    throw new Error(result.error);
-  }
-
-  logger.info(`[QUEUE] Email sent for job ${job.id}: ${result.messageId}`);
-});
+// Queue worker now started by campaign lifecycle to ensure worker is owned by campaigns
+// and does not process jobs before a campaign is started. The worker is started in
+// campaignService.start() to preserve lifecycle ownership and allow STOP to fully
+// terminate processing.
+// queueEngine.startWorker(...) deferred to campaignService.start().
 
 // Request logging middleware
 app.use(requestLogger);

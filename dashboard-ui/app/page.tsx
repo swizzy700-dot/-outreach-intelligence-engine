@@ -9,9 +9,11 @@ import {
   stopCampaign,
   getLogs,
   getStatus,
+  getEventEmitterState,
+  getQueueState,
 } from "../lib/api/client";
 
-type StatusType = "idle" | "running" | "stopped" | "completed" | "no_leads";
+type StatusType = "ready" | "idle" | "running" | "stopped" | "completed" | "no_leads";
 
 
 
@@ -24,7 +26,7 @@ export default function Page() {
   const [selectedIndustries, setSelectedIndustries] = useState(["plumbing"]);
   
   // Enhanced state tracking
-  const [engineStatus, setEngineStatus] = useState<"RUNNING" | "IDLE" | "NO_LEADS" | "ERROR">("IDLE");
+  const [engineStatus, setEngineStatus] = useState<"READY" | "RUNNING" | "IDLE" | "STOPPED" | "COMPLETED" | "NO_LEADS" | "ERROR">("READY");
   const [campaignState, setCampaignState] = useState<"STARTED" | "PROCESSING" | "COMPLETED" | "WAITING_FOR_DATA">("WAITING_FOR_DATA");
   const [leadFlowCount, setLeadFlowCount] = useState(0);
   const [lastProcessed, setLastProcessed] = useState<string>("");
@@ -33,11 +35,63 @@ export default function Page() {
   useEffect(() => {
     const interval = setInterval(async () => {
       try {
-        const statusResponse = await getStatus();
-        const logsResponse = await getLogs();
+        // Batch all 4 API calls in parallel
+        const [statusResponse, logsResponse, eventEmitterState, queueState] = await Promise.all([
+          getStatus(),
+          getLogs(),
+          getEventEmitterState(),
+          getQueueState(),
+        ]);
 
+        // Single state update (reduces renders from 4 to 1)
         setStatus(statusResponse.status);
         setLogs(logsResponse.logs || []);
+
+        // Update enhanced state variables from event emitter
+        setEngineStatus(
+          statusResponse.status === "running"
+            ? "RUNNING"
+            : statusResponse.status === "ready"
+            ? "READY"
+            : statusResponse.status === "stopped"
+            ? "STOPPED"
+            : statusResponse.status === "completed"
+            ? "COMPLETED"
+            : statusResponse.status === "no_leads"
+            ? "NO_LEADS"
+            : "IDLE"
+        );
+
+        if (eventEmitterState?.state) {
+          const normalized = eventEmitterState.state.toUpperCase();
+          setCampaignState(
+            normalized === "RUNNING" || normalized === "DISCOVERING" || normalized === "ANALYZING" || normalized === "SENDING_OUTREACH" || normalized === "SEARCH_STARTED"
+              ? "PROCESSING"
+              : normalized === "STOPPED" || normalized === "COMPLETED"
+              ? "COMPLETED"
+              : "WAITING_FOR_DATA"
+          );
+        }
+
+        // Update lead flow count from queue state
+        if (queueState) {
+          setLeadFlowCount(queueState.totalJobs);
+        }
+
+        // Update last processed from logs (find last lead processing log)
+        if (logsResponse.logs && logsResponse.logs.length > 0) {
+          const lastLeadLog = logsResponse.logs
+            .slice()
+            .reverse()
+            .find(log => log.includes("EMAIL_QUEUED") || log.includes("PROCESSED"));
+          if (lastLeadLog) {
+            // Extract website from log
+            const match = lastLeadLog.match(/https?:\/\/[^\s]+/);
+            if (match) {
+              setLastProcessed(match[0]);
+            }
+          }
+        }
       } catch (error) {
         console.error("Dashboard polling error:", error);
       }
@@ -56,7 +110,7 @@ export default function Page() {
         city: selectedCity || undefined,
         industries: selectedIndustries,
         keywords: ["services"],
-        maxLeads: 20,
+        maxLeads: 200,
       });
     } catch (error) {
       console.error("Start campaign failed:", error);
@@ -81,6 +135,8 @@ export default function Page() {
   const statusColor =
     status === "running"
       ? "#00ff99"
+      : status === "ready"
+      ? "#00ccff"
       : status === "stopped"
       ? "#ff9900"
       : status === "completed"
@@ -92,8 +148,12 @@ export default function Page() {
   const engineStatusColor =
     engineStatus === "RUNNING"
       ? "#00ff99"
-      : engineStatus === "IDLE"
-      ? "#777"
+      : engineStatus === "READY"
+      ? "#00ccff"
+      : engineStatus === "STOPPED"
+      ? "#ff9900"
+      : engineStatus === "COMPLETED"
+      ? "#00ccff"
       : engineStatus === "NO_LEADS"
       ? "#ffaa00"
       : engineStatus === "ERROR"
@@ -457,43 +517,64 @@ export default function Page() {
           background: "#020202",
           border: "1px solid #222",
           borderRadius: "20px",
-          padding: "25px",
+          padding: "20px",
           boxShadow: "0 0 40px rgba(0,255,150,0.08)",
+          marginTop: "30px",
         }}
       >
         <div
           style={{
             display: "flex",
             justifyContent: "space-between",
-            marginBottom: "20px",
+            marginBottom: "15px",
+            alignItems: "center",
           }}
         >
-          <h2>📜 Live Intelligence Logs</h2>
+          <h2 style={{ margin: 0, fontSize: "18px" }}>📜 Live Intelligence Logs</h2>
 
           <div
             style={{
               color: "#00ff99",
-              fontSize: "14px",
+              fontSize: "12px",
+              fontWeight: "bold",
+              letterSpacing: "1px",
             }}
           >
-            LIVE STREAM
+            ● LIVE STREAM
           </div>
         </div>
 
-        <pre
+        <div
           style={{
-            color: "#00ff99",
-            height: "420px",
-            overflow: "auto",
-            whiteSpace: "pre-wrap",
-            fontSize: "14px",
-            lineHeight: "1.6",
+            position: "relative",
+            height: "350px",
+            backgroundColor: "#010101",
+            border: "1px solid rgba(0,255,150,0.1)",
+            borderRadius: "8px",
+            overflow: "hidden",
+            display: "flex",
+            flexDirection: "column",
           }}
         >
-          {logs.length > 0
-            ? logs.join("\n")
-            : "Waiting for campaign activity..."}
-        </pre>
+          <pre
+            style={{
+              color: "#00ff99",
+              overflow: "auto",
+              whiteSpace: "pre-wrap",
+              wordWrap: "break-word",
+              fontSize: "13px",
+              lineHeight: "1.5",
+              margin: 0,
+              padding: "15px",
+              flex: 1,
+              fontFamily: "'Courier New', monospace",
+            }}
+          >
+            {logs.length > 0
+              ? logs.join("\n")
+              : "Waiting for campaign activity..."}
+          </pre>
+        </div>
       </div>
 {/* LIVE EVENT FEED */}
 <div

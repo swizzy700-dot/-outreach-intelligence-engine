@@ -122,6 +122,35 @@ const BUSINESS_DOMAIN_SIGNALS = [
 ] as const;
 
 
+function seed(query: string): StructuredDiscoveryCandidate {
+  return {
+    url: `https://placeholder.local/${encodeURIComponent(query)}`,
+    source: "search_api",
+    query,
+    country: "United States",
+    industries: ["real estate"],
+    category: "business",
+  };
+}
+
+function excluded(
+  url: string,
+  source: DiscoverySource,
+  query: string,
+  category: DiscoveryCandidateCategory,
+): StructuredDiscoveryCandidate {
+  return {
+    url,
+    source,
+    query,
+    country: "United States",
+    industries: ["real estate"],
+    category,
+  };
+}
+
+
+
 const STRUCTURED_DISCOVERY_CANDIDATES: readonly StructuredDiscoveryCandidate[] =
 [
   // 🟢 DISCOVERY SEEDS (NOT REAL COMPANIES)
@@ -180,30 +209,59 @@ async function discoverLeads(
       return true;
     });
 
-  // 🟡 DYNAMIC LEADS (safe fallback for now)
-  let dynamicLeads: LeadDiscoveryResult[] = [];
+  
+// 🟡 DYNAMIC LEADS (safe fallback for now)
+let dynamicLeads: LeadDiscoveryResult[] = [];
 
-  try {
-    dynamicLeads = await fetchSearchResults(searchQueries);
-  } catch (err) {
-    console.log("[DISCOVERY] Dynamic search failed, using static only");
+try {
+  dynamicLeads = await fetchSearchResults(searchQueries);
+} catch (err) {
+  console.log("[DISCOVERY] Dynamic search failed, using static only");
+}
+
+// 🟢 VALIDATE DYNAMIC LEADS
+const verifiedDynamicLeads = dynamicLeads.filter((lead) => {
+  const validation = validateBusinessWebsiteForLead(lead.url);
+
+  if (!validation.valid) {
+    console.log(
+      `[DISCOVERY] Rejected dynamic result ${lead.url}: ${validation.reason}`
+    );
+    return false;
   }
 
-  // 🟢 MERGE + DEDUPLICATE
-  const verifiedDynamicLeads = dynamicLeads.filter((lead) => {
-    const validation = validateBusinessWebsiteForLead(lead.url);
+  // extra safety layer (prevents junk domains from leaking in)
+  if (isClearlyNonBusinessDomain(lead.url)) return false;
+  if (hasExcludedDomainSignal(lead.url)) return false;
 
-    if (!validation.valid) {
-      console.log(`[DISCOVERY] Rejected dynamic result ${lead.url}: ${validation.reason}`);
-      return false;
-    }
+  // GEO ENFORCEMENT: Reject explicit known non-US country domains
+  const hostname = getHostname(lead.url);
+  if (!hostname) return false;
+  // Reject South Africa domains (observed leakage)
+  if (hostname.endsWith('.co.za') || hostname.endsWith('.za')) {
+    console.log(`[DISCOVERY] Rejected dynamic result ${lead.url}: non-US domain (${hostname})`);
+    return false;
+  }
 
-    return true;
-  });
+  // If the provider supplies a country field, enforce it matches the requested country
+  if ((lead as any).country && normalize((lead as any).country) !== normalize(country)) {
+    console.log(`[DISCOVERY] Rejected dynamic result ${lead.url}: country mismatch (${(lead as any).country})`);
+    return false;
+  }
 
-  const merged = deduplicate([...staticLeads, ...verifiedDynamicLeads]);
+  return true;
+});
 
-  return typeof limit === "number" ? merged.slice(0, limit) : merged;
+// 🟢 MERGE + DEDUPLICATE
+const merged = deduplicate([
+  ...staticLeads,
+  ...verifiedDynamicLeads,
+]);
+
+// 🟢 RETURN FINAL RESULT
+return typeof limit === "number"
+  ? merged.slice(0, limit)
+  : merged;
 }
 
 function buildLeadSearchQueries(
@@ -242,33 +300,6 @@ function business(
   };
 }
 
-function excluded(
-  url: string,
-  source: DiscoverySource,
-  query: string,
-  category: DiscoveryCandidateCategory,
-): StructuredDiscoveryCandidate {
-  return {
-    url,
-    source,
-    query,
-    country: "United States",
-    industries: ["real estate"],
-    category,
-  };
-}
-
-function seed(query: string): StructuredDiscoveryCandidate {
-  return {
-    url: `https://placeholder.local/${encodeURIComponent(query)}`,
-    source: "search_api",
-    query,
-    country: "United States",
-    industries: ["real estate"],
-    category: "business",
-  };
-}
-
 
 
 function isAllowedBusinessCandidate(
@@ -279,22 +310,26 @@ function isAllowedBusinessCandidate(
     return false;
   }
 
-  // 2. Reject domains that are obviously not real business websites
+  // 2. Reject fake / non-business / junk domains
   if (isClearlyNonBusinessDomain(candidate.url)) {
     return false;
   }
 
-  // 3. Reject domains already blocked by your general exclusion logic
+  // 3. Reject known bad signals (blogs, forums, directories, etc.)
   if (hasExcludedDomainSignal(candidate.url)) {
     return false;
   }
 
-  // 4. If a businessType is present, validate it against allowed types.
-  //    Do NOT reject candidates simply because businessType is missing.
+  // 4. Optional safety boost: prefer real business signals
+  // (this does NOT block everything, only strengthens filtering)
+  if (!hasBusinessDomainSignal(candidate.url)) {
+    return false;
+  }
+
+  // 5. If businessType exists, enforce allowed types
   if (candidate.businessType) {
     const isAllowed = targetingConfig.allowedBusinessTypes.includes(
-      candidate.businessType as
-        (typeof targetingConfig.allowedBusinessTypes)[number],
+      candidate.businessType as (typeof targetingConfig.allowedBusinessTypes)[number],
     );
 
     if (!isAllowed) {
@@ -302,18 +337,8 @@ function isAllowedBusinessCandidate(
     }
   }
 
-  // 5. Passed all filters
   return true;
 }
-
-  // 4. Optional extra safety signal (important)
-  if (!hasBusinessDomainSignal(candidate.url)) {
-    return false;
-  }
-
-  return true;
-}
-
 
 function buildIndustryKeywordQueries(
   country: string,
@@ -394,11 +419,12 @@ function hasExcludedDomainSignal(url: string): boolean {
 function hasBusinessDomainSignal(url: string): boolean {
   const hostname = getHostname(url);
 
-  if (!hostname) {
-    return false;
-  }
+  if (!hostname) return false;
 
-  return BUSINESS_DOMAIN_SIGNALS.some((signal) => hostname.includes(signal));
+  // weak signal = don't hard-block
+  return BUSINESS_DOMAIN_SIGNALS.some((signal) =>
+    hostname.includes(signal)
+  );
 }
 
 function isClearlyNonBusinessDomain(url: string): boolean {

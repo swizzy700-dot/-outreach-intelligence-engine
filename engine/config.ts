@@ -8,10 +8,10 @@ export type EngineConfig = {
 };
 
 export const config: EngineConfig = {
-  country: "South Africa",
+  country: "United States",
   industries: ["plumbing", "dentist", "restaurant"],
-  keywords: ["near me", "services", "company"],
+  keywords: ["services", "company"],
   websiteTypes: ["business", "local"],
-  maxLeads: 20,
+  maxLeads: 200,
   testMode: false,
 };

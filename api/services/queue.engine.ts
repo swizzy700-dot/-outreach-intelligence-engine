@@ -10,6 +10,7 @@ export type QueueJob = {
 class QueueEngine {
   private queue: QueueJob[] = [];
   private isRunning = false;
+  private currentSleepTimer: NodeJS.Timeout | null = null;
 
   // 📦 ADD JOB
   addJob(job: Omit<QueueJob, "status" | "attempts">) {
@@ -23,6 +24,18 @@ class QueueEngine {
   // 📊 GET QUEUE STATE
   getQueue() {
     return this.queue;
+  }
+
+  // 📊 GET RUNTIME STATE
+  getState() {
+    return {
+      isRunning: this.isRunning,
+      totalJobs: this.queue.length,
+      pendingJobs: this.queue.filter(j => j.status === "pending").length,
+      runningJobs: this.queue.filter(j => j.status === "running").length,
+      completedJobs: this.queue.filter(j => j.status === "completed").length,
+      failedJobs: this.queue.filter(j => j.status === "failed").length,
+    };
   }
 
   // ⚙️ START WORKER
@@ -44,14 +57,22 @@ class QueueEngine {
           continue;
         }
 
+        if (!this.isRunning) break;
+
         try {
           job.status = "running";
           job.attempts += 1;
 
           await processor(job);
 
-          job.status = "completed";
+          if (this.isRunning) {
+            job.status = "completed";
+          }
         } catch (err) {
+          if (!this.isRunning) {
+            job.status = "pending";
+            break;
+          }
           job.status = "failed";
 
           // 🔁 retry logic (max 3 attempts)
@@ -60,10 +81,10 @@ class QueueEngine {
             job.runAt = Date.now() + 60 * 1000; // retry in 1 min
             // Emit rate limit wait event for dashboard
             if (typeof global !== 'undefined' && (global as any).eventEmitter) {
-              (global as any).eventEmitter.emit('rate_limit_wait', { 
-                jobId: job.id, 
-                retryIn: 60, 
-                reason: 'Email retry delay' 
+              (global as any).eventEmitter.emit('rate_limit_wait', {
+                jobId: job.id,
+                retryIn: 60,
+                reason: 'Email retry delay',
               });
             }
           }
@@ -76,15 +97,31 @@ class QueueEngine {
 
   stop() {
     this.isRunning = false;
+    if (this.currentSleepTimer) {
+      clearTimeout(this.currentSleepTimer);
+      this.currentSleepTimer = null;
+    }
   }
   
   clear() {
     this.queue = [];
     this.isRunning = false;
+    if (this.currentSleepTimer) {
+      clearTimeout(this.currentSleepTimer);
+      this.currentSleepTimer = null;
+    }
   }
 
   private sleep(ms: number) {
-    return new Promise(resolve => setTimeout(resolve, ms));
+    return new Promise<void>((resolve) => {
+      if (!this.isRunning) {
+        return resolve();
+      }
+      this.currentSleepTimer = setTimeout(() => {
+        this.currentSleepTimer = null;
+        resolve();
+      }, ms);
+    });
   }
 }
 

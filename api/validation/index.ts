@@ -10,7 +10,7 @@ import { z } from "zod";
 
 export const CampaignConfigSchema = z.object({
   testMode: z.boolean().default(true),
-  maxLeads: z.number().int().positive().max(1000).default(100),
+  maxLeads: z.number().int().positive().max(1000).default(200),
   minDelayMs: z.number().int().min(0).default(200),
   maxDelayMs: z.number().int().min(0).default(500),
   emailProvider: z.enum(["gmail", "smtp", "sendgrid", "mock"]).default("gmail"),

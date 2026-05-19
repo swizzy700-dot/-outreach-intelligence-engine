@@ -37,29 +37,27 @@ function generateIntro(name: string): string {
 }
 
 function generateBody(data: InsightInput): string {
-  const topIssues = data.issues.slice(0, 3).join(". ");
-
-  const topOpportunities = data.opportunities.slice(0, 2).join(". ");
+  const topIssues = data.issues.slice(0, 2);
+  const topOpportunities = data.opportunities.slice(0, 2);
 
   return `
-🔎 Key Observation:
-${data.businessImpactSummary}
+I had a look through your website and noticed a few small things that could be affecting how visitors experience it.
 
-📉 What stood out:
-${topIssues || "No major issues detected."}
+For example:
+${topIssues.length ? topIssues.map(i => `- ${i}`).join("\n") : "- Nothing major stood out technically."}
 
-📈 Opportunity areas:
-${topOpportunities || "Website is performing fairly well overall."}
+There are also a couple of simple opportunities that could help improve visibility and engagement:
+${topOpportunities.length ? topOpportunities.map(o => `- ${o}`).join("\n") : "- Overall things look fairly stable."}
 
-This is usually where small improvements can make a noticeable difference in inquiries and conversions.
+Usually, small adjustments in these areas can make a noticeable difference in enquiries and conversions without any major rebuild.
   `.trim();
 }
 
 function generateCTA(): string {
   return `
-If you'd like, I can share a quick breakdown of the main fixes that could improve visibility and performance.
+If it helps, I can quickly point out the 2–3 changes that would likely give you the biggest improvement.
 
-No pressure at all — just thought it might be useful.
+No pressure at all — just sharing in case it's useful.
 
 Best regards,
 `.trim();
