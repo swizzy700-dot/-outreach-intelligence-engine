@@ -65,7 +65,7 @@ function createGmailTransporter(): EmailTransporter {
   if (!user || !pass) {
     throw new Error(
       "Gmail credentials missing. Set COMPANY_EMAIL and COMPANY_EMAIL_PASSWORD in .env " +
-      "or switch to EMAIL_PROVIDER=mock for development."
+      "before starting autonomous sends."
     );
   }
 
@@ -101,7 +101,7 @@ function createSmtpTransporter(): EmailTransporter {
   if (!host || !user || !pass) {
     throw new Error(
       "SMTP configuration incomplete. Set SMTP_HOST, SMTP_PORT, SMTP_USER, and SMTP_PASS " +
-      "or switch to EMAIL_PROVIDER=mock for development."
+      "before starting autonomous sends."
     );
   }
 
@@ -135,39 +135,30 @@ function createSendgridTransporter(): EmailTransporter {
 
   if (!apiKey) {
     throw new Error(
-      "SendGrid API key missing. Set SENDGRID_API_KEY " +
-      "or switch to EMAIL_PROVIDER=mock for development."
+      "SendGrid API key missing. Set SENDGRID_API_KEY before starting autonomous sends."
     );
   }
 
-  // Note: Real SendGrid implementation would use @sendgrid/mail package
-  // This is a placeholder that shows the pattern
   return {
     provider: "sendgrid",
     async send(payload: EmailPayload): Promise<SendResult> {
-      logger.info(`[EMAIL-SENDGRID] Would send to: ${payload.to}`);
-      // TODO: Implement actual SendGrid API call
-      // await sgMail.send({...})
       return {
-        success: true,
-        messageId: `sendgrid-mock-${Date.now()}`,
+        success: false,
+        error: "SendGrid transport is not implemented. Configure gmail/smtp or add a real SendGrid sender.",
       };
     },
   };
 }
 
 function createMockTransporter(): EmailTransporter {
-  logger.info("[EMAIL] Using MOCK mode - emails will be logged but NOT sent");
+  logger.warn("[EMAIL] MOCK mode cannot report sent mail in production pipeline");
 
   return {
     provider: "mock",
     async send(payload: EmailPayload): Promise<SendResult> {
-      logger.info(`[EMAIL-MOCK] To: ${payload.to}`);
-      logger.info(`[EMAIL-MOCK] Subject: ${payload.subject}`);
-      logger.info(`[EMAIL-MOCK] Body: ${payload.body.substring(0, 100)}...`);
       return {
-        success: true,
-        messageId: `mock-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
+        success: false,
+        error: `Mock provider refused simulated send to ${payload.to}. Configure a real email provider.`,
       };
     },
   };
@@ -177,7 +168,25 @@ function createMockTransporter(): EmailTransporter {
 // PUBLIC API
 // ============================================
 
-export async function sendEmail(payload: EmailPayload): Promise<SendResult> {
+export async function sendEmail(payload: EmailPayload): Promise<SendResult>;
+export async function sendEmail(
+  to: string,
+  subject: string,
+  body: string,
+): Promise<SendResult>;
+export async function sendEmail(
+  payloadOrTo: EmailPayload | string,
+  subject?: string,
+  body?: string,
+): Promise<SendResult> {
+  const payload =
+    typeof payloadOrTo === "string"
+      ? {
+          to: payloadOrTo,
+          subject: subject ?? "",
+          body: body ?? "",
+        }
+      : payloadOrTo;
   const transport = getTransporter();
 
   if (!transport) {

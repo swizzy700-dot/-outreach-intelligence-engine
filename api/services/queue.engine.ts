@@ -75,8 +75,8 @@ class QueueEngine {
           }
           job.status = "failed";
 
-          // 🔁 retry logic (max 3 attempts)
-          if (job.attempts < 3) {
+          // Retry once after the initial failure.
+          if (job.attempts < 2) {
             job.status = "pending";
             job.runAt = Date.now() + 60 * 1000; // retry in 1 min
             // Emit rate limit wait event for dashboard

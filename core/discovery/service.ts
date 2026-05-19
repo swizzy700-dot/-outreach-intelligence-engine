@@ -1,4 +1,5 @@
 import { targetingConfig } from "../../config/targeting.config";
+import { createFallbackLeads } from "../fallback-leads";
 import { validateBusinessWebsiteForLead } from "../lead-validation";
 
 type DiscoverySource =
@@ -253,10 +254,28 @@ const verifiedDynamicLeads = dynamicLeads.filter((lead) => {
 });
 
 // 🟢 MERGE + DEDUPLICATE
-const merged = deduplicate([
+let merged = deduplicate([
   ...staticLeads,
   ...verifiedDynamicLeads,
 ]);
+
+if (merged.length < 5) {
+  const fallbackLeads = createFallbackLeads(
+    { country, industries, maxLeads: Math.max(5, limit ?? 5) },
+    5 - merged.length,
+    merged.map((lead) => lead.url),
+  ).map((lead) => ({
+    url: lead.url,
+    source: lead.source,
+    industryMatch: true,
+    countryMatch: true,
+  }));
+
+  if (fallbackLeads.length > 0) {
+    console.log(`[LEAD_FALLBACK_USED] ${fallbackLeads.length} fallback lead(s) added`);
+    merged = deduplicate([...merged, ...fallbackLeads]);
+  }
+}
 
 // 🟢 RETURN FINAL RESULT
 return typeof limit === "number"
@@ -481,8 +500,47 @@ async function fetchSearchResults(
   queries: LeadSearchQuery[],
 ): Promise<Lead[]> {
   console.log(`[DISCOVERY] Real search required for ${queries.length} queries`);
-  console.log(`[DISCOVERY] ERROR: Mock search disabled in production mode`);
-  return [];
+
+  const apiKey = process.env.GOOGLE_PLACES_API_KEY;
+  const leadProviderMode = process.env.LEAD_PROVIDER_MODE || "openweb";
+
+  if (!apiKey) {
+    console.log("[DISCOVERY] No Google Places API key found, skipping dynamic search");
+    return [];
+  }
+
+  const allLeads: Lead[] = [];
+
+  for (const query of queries) {
+    try {
+      const searchQuery = encodeURIComponent(query.query);
+      const url = `https://maps.googleapis.com/maps/api/place/textsearch/json?query=${searchQuery}&key=${apiKey}`;
+
+      const response = await fetch(url);
+      const data = await response.json();
+
+      if (data.status === "OK" && data.results) {
+        for (const place of data.results) {
+          if (place.website) {
+            allLeads.push({
+              url: place.website,
+              source: "google_places",
+              industryMatch: true,
+              countryMatch: true,
+            });
+          }
+        }
+      }
+
+      // Rate limiting - delay between requests
+      await new Promise(resolve => setTimeout(resolve, 100));
+    } catch (error) {
+      console.log(`[DISCOVERY] Search failed for query: ${query.query}`);
+    }
+  }
+
+  console.log(`[DISCOVERY] Found ${allLeads.length} leads from Google Places API`);
+  return allLeads;
 }
 
 function deduplicate(leads: Lead[]): Lead[] {

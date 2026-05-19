@@ -1,3 +1,5 @@
+import nodemailer from "nodemailer";
+
 type OutreachProvider = "gmail" | "smtp" | "sendgrid" | "mock";
 
 interface MailerSendInput {
@@ -27,6 +29,10 @@ function createMailer(
   provider: OutreachProvider = "mock",
   options: ProviderMailerOptions = {},
 ): Mailer {
+  if (provider === "gmail") {
+    return createGmailMailer(options);
+  }
+
   if (provider === "smtp") {
     return createSmtpMailer(options);
   }
@@ -42,9 +48,54 @@ function createMockMailer(): Mailer {
   return {
     provider: "mock",
     async send(input: MailerSendInput): Promise<MailerSendResult> {
-      return {
-        messageId: `mock_${stableMessageId(input.to, input.subject)}`,
-      };
+      throw new Error(
+        `Mock mailer refused simulated send to ${input.to}. Configure a real provider.`,
+      );
+    },
+  };
+}
+
+function createGmailMailer(options: ProviderMailerOptions = {}): Mailer {
+  if (options.sender) {
+    return createExternalProviderMailer("gmail", options);
+  }
+
+  const email = process.env.COMPANY_EMAIL;
+  const password = process.env.COMPANY_EMAIL_PASSWORD;
+
+  if (!email || !password) {
+    throw new Error(
+      "Gmail credentials missing. Set COMPANY_EMAIL and COMPANY_EMAIL_PASSWORD.",
+    );
+  }
+
+  const transporter = nodemailer.createTransport({
+    service: "gmail",
+    auth: {
+      user: email,
+      pass: password,
+    },
+  });
+
+  return {
+    provider: "gmail",
+    async send(input: MailerSendInput): Promise<MailerSendResult> {
+      try {
+        const info = await transporter.sendMail({
+          from: email,
+          to: input.to,
+          subject: input.subject,
+          text: input.body,
+        });
+
+        console.log(`[GMAIL] Email sent to ${input.to}: ${info.messageId}`);
+        return {
+          messageId: info.messageId || null,
+        };
+      } catch (error) {
+        console.error(`[GMAIL] Failed to send to ${input.to}:`, error);
+        throw error;
+      }
     },
   };
 }
@@ -58,7 +109,7 @@ function createSendGridMailer(options: ProviderMailerOptions = {}): Mailer {
 }
 
 function createExternalProviderMailer(
-  provider: "smtp" | "sendgrid",
+  provider: "gmail" | "smtp" | "sendgrid",
   options: ProviderMailerOptions,
 ): Mailer {
   return {

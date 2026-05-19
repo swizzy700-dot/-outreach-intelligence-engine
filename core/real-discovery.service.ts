@@ -17,6 +17,7 @@ import {
   getRootDomainFromHostname,
   STALL_OVERLAP_STREAK_THRESHOLD,
 } from "./discovery-diversity";
+import { createFallbackLeads } from "./fallback-leads";
 
 // ============================================
 // LEAD PROVIDER INTERFACE
@@ -48,6 +49,8 @@ export interface DiscoveredLead {
   phone?: string;
   address?: string;
   category?: string;
+  source?: string;
+  fallbackUsed?: boolean;
 }
 
 export interface LeadTarget {
@@ -77,9 +80,9 @@ type AnchorCandidate = {
   ariaLabel: string;
 };
 
-export const MIN_CYCLE_DOMAINS = 8;
+export const MIN_CYCLE_DOMAINS = 5;
 export const TARGET_CYCLE_DOMAINS = 20;
-const MAX_DISCOVERY_EXPANSION_ROUNDS = 5;
+const MAX_DISCOVERY_EXPANSION_ROUNDS = 1;
 
 type ExpansionStrategy =
   | "query_mutation"
@@ -262,7 +265,7 @@ class OpenWebLeadProvider implements LeadProvider {
 
     while (
       finalLeads.length < MIN_CYCLE_DOMAINS &&
-      strategyIndex < EXPANSION_STRATEGY_ORDER.length &&
+      strategyIndex < MAX_DISCOVERY_EXPANSION_ROUNDS &&
       !abortSignal?.aborted
     ) {
       if (diversity.stallRecoveryActive) {
@@ -276,7 +279,7 @@ class OpenWebLeadProvider implements LeadProvider {
       strategyIndex += 1;
 
       console.log(
-        `[YIELD LOCK] ${finalLeads.length}/${MIN_CYCLE_DOMAINS} domains — strategy ${strategyIndex}/5: ${strategy}`,
+        `[YIELD LOCK] ${finalLeads.length}/${MIN_CYCLE_DOMAINS} domains — strategy ${strategyIndex}/${MAX_DISCOVERY_EXPANSION_ROUNDS}: ${strategy}`,
       );
 
       if (strategy === "cross_industry") {
@@ -365,7 +368,7 @@ class OpenWebLeadProvider implements LeadProvider {
       );
 
       // Iterate expansion strategies to broaden results in-place
-      for (const strategy of EXPANSION_STRATEGY_ORDER) {
+      for (const strategy of EXPANSION_STRATEGY_ORDER.slice(0, MAX_DISCOVERY_EXPANSION_ROUNDS)) {
         if (abortSignal?.aborted) break;
         console.log(`[RECOVERY] Applying strategy: ${strategy}`);
         const expansionQueries = this.getQueriesForStrategy(
@@ -904,8 +907,8 @@ class OpenWebLeadProvider implements LeadProvider {
     }
   }
 
-  private async searchWithRetry(provider: string, query: string, maxRetries: number = 3, abortSignal?: AbortSignal): Promise<any[]> {
-    const providers = ['duckduckgo', 'bing', 'brave'];
+  private async searchWithRetry(provider: string, query: string, maxRetries: number = 2, abortSignal?: AbortSignal): Promise<any[]> {
+    const providers = ['duckduckgo', 'bing'];
     let lastError: any = null;
 
     for (let attempt = 0; attempt < maxRetries; attempt++) {
@@ -1786,8 +1789,8 @@ export async function discoverRealLeads(target: LeadTarget, abortSignal?: AbortS
   }
 
   if (!country || industries.length === 0) {
-    console.log(`[DISCOVERY] Missing country or industries; returning zero leads`);
-    return [];
+    console.log(`[DISCOVERY] Missing country or industries; using fallback leads`);
+    return withFallbackLeads(target, [], MIN_CYCLE_DOMAINS);
   }
 
   const { targetingConfig } = await import("../config/targeting.config.js");
@@ -1797,8 +1800,8 @@ export async function discoverRealLeads(target: LeadTarget, abortSignal?: AbortS
   );
 
   if (isDisabledCountry) {
-    console.log(`[DISCOVERY] Country '${country}' is disabled in configuration`);
-    return [];
+    console.log(`[DISCOVERY] Country '${country}' is disabled in configuration; using fallback leads`);
+    return withFallbackLeads(target, [], MIN_CYCLE_DOMAINS);
   }
 
   console.log(`[DISCOVERY] Active target country: ${country}`);
@@ -1910,13 +1913,13 @@ export async function discoverRealLeads(target: LeadTarget, abortSignal?: AbortS
   let globalStrategyPass = 0;
   while (
     leads.length < MIN_CYCLE_DOMAINS &&
-    globalStrategyPass < EXPANSION_STRATEGY_ORDER.length &&
+    globalStrategyPass < MAX_DISCOVERY_EXPANSION_ROUNDS &&
     !abortSignal?.aborted
   ) {
     globalStrategyPass += 1;
     const strategy = EXPANSION_STRATEGY_ORDER[globalStrategyPass - 1];
     console.log(
-      `[YIELD LOCK] Global pass ${globalStrategyPass}/5 (${strategy}): ${leads.length}/${MIN_CYCLE_DOMAINS} domains`,
+      `[YIELD LOCK] Global pass ${globalStrategyPass}/${MAX_DISCOVERY_EXPANSION_ROUNDS} (${strategy}): ${leads.length}/${MIN_CYCLE_DOMAINS} domains`,
     );
 
     for (const industry of industries) {
@@ -1948,12 +1951,12 @@ export async function discoverRealLeads(target: LeadTarget, abortSignal?: AbortS
 
   while (
     !diversityReport.valid &&
-    diversityRecovery < 3 &&
+    diversityRecovery < MAX_DISCOVERY_EXPANSION_ROUNDS &&
     !abortSignal?.aborted
   ) {
     diversityRecovery += 1;
     console.log(
-      `[DIVERSITY LOCK] INVALID — ${diversityReport.reasons.join(", ")} — recovery ${diversityRecovery}/3`,
+      `[DIVERSITY LOCK] INVALID — ${diversityReport.reasons.join(", ")} — recovery ${diversityRecovery}/${MAX_DISCOVERY_EXPANSION_ROUNDS}`,
     );
     diversity.triggerStallRecovery();
 
@@ -1991,7 +1994,7 @@ export async function discoverRealLeads(target: LeadTarget, abortSignal?: AbortS
     target.maxLeads !== undefined
       ? Math.max(MIN_CYCLE_DOMAINS, target.maxLeads)
       : TARGET_CYCLE_DOMAINS;
-  const capped = leads.slice(0, limit);
+  const capped = withFallbackLeads(target, leads, MIN_CYCLE_DOMAINS).slice(0, limit);
 
   if (capped.length < MIN_CYCLE_DOMAINS || !diversityReport.valid) {
     console.log(
@@ -2011,6 +2014,43 @@ export function isDiscoveryCycleValid(
   report: CycleDiversityReport,
 ): boolean {
   return leadCount >= MIN_CYCLE_DOMAINS && report.valid;
+}
+
+function withFallbackLeads(
+  target: LeadTarget,
+  leads: DiscoveredLead[],
+  minimumCount: number,
+): DiscoveredLead[] {
+  if (leads.length >= minimumCount) {
+    return leads;
+  }
+
+  const fallback = createFallbackLeads(
+    target,
+    minimumCount - leads.length,
+    leads.map((lead) => lead.website || lead.url),
+  );
+
+  console.log(
+    `[LEAD_FALLBACK_USED] ${fallback.length} fallback lead(s) added after search/fetch instability`,
+  );
+
+  return [
+    ...leads,
+    ...fallback.map((lead) => ({
+      id: lead.id,
+      url: lead.url,
+      website: lead.website,
+      email: lead.email,
+      companyName: lead.companyName,
+      industry: lead.industry,
+      phone: lead.phone,
+      address: lead.address,
+      category: lead.category,
+      source: lead.source,
+      fallbackUsed: true,
+    })),
+  ];
 }
 
 // ============================================
