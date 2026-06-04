@@ -83,19 +83,46 @@ export function generateReport(input: WebsiteReportInput): WebsiteInsightReport 
   // 🧠 FINAL SUMMARY
   // ----------------------------
 
-  const summary = `
-Website Intelligence Report for ${url}:
+ // ----------------------------
+// 🧠 FINAL SUMMARY
+// ----------------------------
 
+const summary = `
+WEBSITE REVIEW SUMMARY
+
+${url}
+
+--------------------------------
+SCORES
+--------------------------------
 Performance: ${performance}/100
 SEO: ${seo}/100
 Accessibility: ${accessibility}/100
 Best Practices: ${bestPractices}/100
 
-Summary: ${weaknesses.length} areas for improvement, ${strengths.length} strengths.
+--------------------------------
+KEY INSIGHTS
+--------------------------------
+${weaknesses.length ? "Weaknesses:\n- " + weaknesses.join("\n- ") : "Weaknesses: None identified"}
 
-Outreach opportunity:
-${outreachAngle}.
-  `.trim();
+${strengths.length ? "\nStrengths:\n- " + strengths.join("\n- ") : ""}
+
+${opportunities.length ? "\nOpportunities:\n- " + opportunities.join("\n- ") : ""}
+
+--------------------------------
+RECOMMENDATION
+--------------------------------
+${outreachAngle}
+
+--------------------------------
+SUMMARY
+--------------------------------
+${weaknesses.length > 0 || strengths.length > 0
+  ? "Several improvement opportunities were identified alongside existing strengths."
+  : "The website shows a balanced performance profile with no major issues identified."}
+
+This report highlights key opportunities to improve performance, SEO visibility, accessibility, and overall user experience.
+`.trim();
 
   return {
     summary,

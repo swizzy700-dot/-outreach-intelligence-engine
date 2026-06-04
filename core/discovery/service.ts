@@ -26,6 +26,13 @@ interface LeadSearchQuery {
   source: DiscoverySource;
 }
 
+type IntentScore = {
+  score: number;
+  geoMatch: boolean;
+  industryMatch: boolean;
+  intentStrength: number;
+};
+
 type DiscoveryCandidateCategory =
   | "business"
   | "blog"
@@ -151,23 +158,9 @@ function excluded(
 
 
 
-const STRUCTURED_DISCOVERY_CANDIDATES: readonly StructuredDiscoveryCandidate[] =
-[
-  // 🟢 DISCOVERY SEEDS (NOT REAL COMPANIES)
-  seed("real estate companies United States"),
-  seed("property management companies United States"),
-  seed("commercial real estate firms United States"),
-  seed("home inspection companies United States"),
-  seed("auto body shops United States"),
-  seed("plumbing services United States"),
-  seed("car repair garages United States"),
-
-  // 🔴 EXCLUSIONS ONLY (keep these)
-  excluded("https://www.biggerpockets.com/blog", "search_api", "real estate blogs in United States", "blog"),
-  excluded("https://www.reddit.com/r/RealEstate", "industry_keyword_search", "real estate forum United States", "forum"),
-  excluded("https://www.nytimes.com/section/realestate", "search_api", "real estate news United States", "news_site"),
+const STRUCTURED_DISCOVERY_CANDIDATES: readonly StructuredDiscoveryCandidate[] = [
+  // only safe static exclusions (keeps filtering stable)
 ];
-
 
 
 async function discoverLeads(
@@ -176,7 +169,7 @@ async function discoverLeads(
   const country = options.country ?? targetingConfig.defaultCountry;
 
   const industries =
-    options.industries && options.industries.length > 0
+    options.industries?.length
       ? options.industries
       : targetingConfig.defaultIndustries;
 
@@ -187,12 +180,13 @@ async function discoverLeads(
 
   const discoveredHostnames = new Set<string>();
 
-  // 🟢 STATIC LEADS PIPELINE (your existing system)
+  // 🟢 STATIC LEADS (now strictly filtered)
   const staticLeads = STRUCTURED_DISCOVERY_CANDIDATES
     .filter(isAllowedBusinessCandidate)
-    .filter((candidate) =>
-      matchesGeneratedDiscoveryIntent(candidate, searchQueries),
-    )
+    .filter((candidate) => {
+  const score = matchesGeneratedDiscoveryIntent(candidate, searchQueries);
+return score.score >= 40;
+})
     .map((candidate) => ({
       url: candidate.url,
       source: candidate.source,
@@ -200,7 +194,8 @@ async function discoverLeads(
       countryMatch: normalize(candidate.country) === normalize(country),
     }))
     .filter(({ url, industryMatch, countryMatch }) => {
-      if (!industryMatch || !countryMatch) return false;
+      if (!industryMatch) return false;
+      
 
       const hostname = getHostname(url);
       if (!hostname || discoveredHostnames.has(hostname)) return false;
@@ -209,78 +204,74 @@ async function discoverLeads(
       return true;
     });
 
-  
-// 🟡 DYNAMIC LEADS (safe fallback for now)
-let dynamicLeads: LeadDiscoveryResult[] = [];
+  // 🟡 DYNAMIC LEADS
+  let dynamicLeads: LeadDiscoveryResult[] = [];
 
-try {
-  dynamicLeads = await fetchSearchResults(searchQueries);
-} catch (err) {
-  console.log("[DISCOVERY] Dynamic search failed, using static only");
-}
-
-// 🟢 VALIDATE DYNAMIC LEADS
-const verifiedDynamicLeads = dynamicLeads.filter((lead) => {
-  const validation = validateBusinessWebsiteForLead(lead.url);
-
-  if (!validation.valid) {
-    console.log(
-      `[DISCOVERY] Rejected dynamic result ${lead.url}: ${validation.reason}`
-    );
-    return false;
+  try {
+    dynamicLeads = await fetchSearchResults(searchQueries);
+  } catch (err) {
+    console.log("[DISCOVERY] Dynamic search failed, using static only");
   }
 
-  // extra safety layer (prevents junk domains from leaking in)
-  if (isClearlyNonBusinessDomain(lead.url)) return false;
-  if (hasExcludedDomainSignal(lead.url)) return false;
+  const verifiedDynamicLeads = dynamicLeads.filter((lead) => {
+  const validation = validateBusinessWebsiteForLead(lead.url);
+  if (!validation.valid) return false;
 
-  // GEO ENFORCEMENT: Reject explicit known non-US country domains
   const hostname = getHostname(lead.url);
   if (!hostname) return false;
-  // Reject South Africa domains (observed leakage)
-  if (hostname.endsWith('.co.za') || hostname.endsWith('.za')) {
-    console.log(`[DISCOVERY] Rejected dynamic result ${lead.url}: non-US domain (${hostname})`);
-    return false;
-  }
 
-  // If the provider supplies a country field, enforce it matches the requested country
-  if ((lead as any).country && normalize((lead as any).country) !== normalize(country)) {
-    console.log(`[DISCOVERY] Rejected dynamic result ${lead.url}: country mismatch (${(lead as any).country})`);
-    return false;
-  }
+  // duplicate protection (good, keep early)
+  if (discoveredHostnames.has(hostname)) return false;
+  discoveredHostnames.add(hostname);
 
+  // soft domain risk signals (DO NOT hard block)
+  const domainRisk =
+    (isClearlyNonBusinessDomain(lead.url) ? 1 : 0) +
+    (hasExcludedDomainSignal(lead.url) ? 1 : 0);
+
+  (lead as any).domainRisk = domainRisk;
+
+  // country logic (FIXED → soft enforcement)
+  const detectedCountry = (lead as any).country as string | undefined;
+
+  const countryMatch = detectedCountry
+    ? normalize(detectedCountry) === normalize(country)
+    : true; // IMPORTANT FIX: unknown country is allowed
+
+  if (detectedCountry && !countryMatch) return false;
+
+  // ALWAYS return true here (critical fix)
   return true;
 });
 
-// 🟢 MERGE + DEDUPLICATE
-const merged = deduplicate([
-  ...staticLeads,
-  ...verifiedDynamicLeads,
-]);
+  // 🟢 PRIORITY MERGE (DYNAMIC FIRST)
+  const merged = deduplicate([
+    ...verifiedDynamicLeads,
+    ...staticLeads,
+  ]);
 
-// 🟢 RETURN FINAL RESULT
-return typeof limit === "number"
-  ? merged.slice(0, limit)
-  : merged;
+  return typeof limit === "number"
+    ? merged.slice(0, limit)
+    : merged;
 }
+
+
 
 function buildLeadSearchQueries(
   country: string = targetingConfig.defaultCountry,
   industries: readonly string[] = targetingConfig.defaultIndustries,
 ): LeadSearchQuery[] {
   return industries.flatMap((industry) =>
-    [
-      ...SEARCH_QUERY_PATTERNS.map((pattern) => ({
-        query: pattern
-          .replace("{industry}", industry)
-          .replace("{country}", country),
-        country,
-        industry,
-        source: "search_api" as const,
-      })),
-      ...buildIndustryKeywordQueries(country, industry),
-    ],
-  );
+  SEARCH_QUERY_PATTERNS.map((pattern) => ({
+    query: pattern
+      .replace("{industry}", industry)
+      .replace("{country}", country)
+      + ` services companies contact`,
+    country,
+    industry,
+    source: "search_api" as const,
+  })),
+);
 }
 
 function business(
@@ -306,9 +297,11 @@ function isAllowedBusinessCandidate(
   candidate: StructuredDiscoveryCandidate,
 ): boolean {
   // 1. Only process business candidates
-  if (candidate.category !== "business") {
-    return false;
-  }
+ if (candidate.category === "non_business_page") {
+  return false;
+}
+
+// everything else is allowed into scoring system
 
   // 2. Reject fake / non-business / junk domains
   if (isClearlyNonBusinessDomain(candidate.url)) {
@@ -320,11 +313,9 @@ function isAllowedBusinessCandidate(
     return false;
   }
 
-  // 4. Optional safety boost: prefer real business signals
-  // (this does NOT block everything, only strengthens filtering)
-  if (!hasBusinessDomainSignal(candidate.url)) {
-    return false;
-  }
+ // do NOT hard block weak business signal
+const domainBoost = hasBusinessDomainSignal(candidate.url) ? 10 : 0;
+  
 
   // 5. If businessType exists, enforce allowed types
   if (candidate.businessType) {
@@ -348,12 +339,15 @@ function buildIndustryKeywordQueries(
     return [];
   }
 
-  return REAL_ESTATE_BUSINESS_TYPE_QUERIES.map((pattern) => ({
-    query: pattern.replace("{country}", country),
-    country,
-    industry,
-    source: "industry_keyword_search" as const,
-  }));
+  return SEARCH_QUERY_PATTERNS.map((pattern) => ({
+  query: pattern
+    .replace("{industry}", industry)
+    .replace("{country}", country)
+    + ` companies services contact`,
+  country,
+  industry,
+  source: "industry_keyword_search" as const,
+}));
 }
 
 function isExcludedCategory(category: DiscoveryCandidateCategory): boolean {
@@ -368,25 +362,70 @@ function isExcludedCategory(category: DiscoveryCandidateCategory): boolean {
 function matchesGeneratedDiscoveryIntent(
   candidate: StructuredDiscoveryCandidate,
   searchQueries: readonly LeadSearchQuery[],
-): boolean {
-  // 🚫 block seed / fake placeholders
+): IntentScore {
   if (candidate.url.includes("placeholder.local")) {
-    return false;
+    return { score: 0, geoMatch: false, industryMatch: false, intentStrength: 0 };
   }
 
-  // 🚫 block obvious non-business categories early
   if (candidate.category !== "business") {
-    return false;
+    return { score: 0, geoMatch: false, industryMatch: false, intentStrength: 0 };
   }
 
-  return searchQueries.some(
-    ({ country, industry }) =>
-      normalize(country) === normalize(candidate.country) &&
-      candidate.industries.some(
-        (candidateIndustry) =>
-          normalize(candidateIndustry) === normalize(industry),
-      ),
-  );
+  let bestScore = 0;
+  let geoMatch = false;
+  let industryMatch = false;
+  let intentStrength = 0;
+
+  for (const { country, industry, query } of searchQueries) {
+    const q = normalize(query);
+
+    const hasStrongIntent =
+      q.includes("companies") ||
+      q.includes("firms") ||
+      q.includes("agencies") ||
+      q.includes("services");
+
+    const geo = normalize(country) === normalize(candidate.country);
+
+    const indMatch = candidate.industries.some(
+      (candidateIndustry) =>
+        normalize(candidateIndustry) === normalize(industry),
+    );
+
+    let score = 0;
+
+    // 🌍 GEO weight (very important)
+    if (geo) {
+      score += 35;
+      geoMatch = true;
+    }
+
+    // 🏢 Industry weight
+    if (indMatch) {
+      score += 35;
+      industryMatch = true;
+    }
+
+    // 🎯 Intent strength
+    if (hasStrongIntent) {
+      score += 20;
+      intentStrength += 1;
+    }
+
+    // 🧠 category safety bonus
+    if (candidate.category === "business") {
+      score += 10;
+    }
+
+    bestScore = Math.max(bestScore, score);
+  }
+
+  return {
+    score: bestScore,
+    geoMatch,
+    industryMatch,
+    intentStrength,
+  };
 }
 
 

@@ -154,12 +154,13 @@ function extractCompanyNameFromWebsite(website?: string): string {
 
 function pickSubject(company: string): string {
   const subjects = [
-    `A practical website improvement for ${company}`,
-    `Quick website insight for ${company}`,
-    `A short audit note for ${company}`,
-    `A few ideas to strengthen ${company}'s website`,
-    `Small changes that can improve ${company}'s performance`,
+    `A quick note about ${company}'s website`,
+    `I reviewed your website — here's what I found`,
+    `Something I noticed on ${company}'s site`,
+    `A few things worth knowing about ${company}'s website`,
+    `Thought you'd want to see this about your site`,
   ];
+
 
   return subjects[Math.floor(Math.random() * subjects.length)];
 }
@@ -188,11 +189,12 @@ function sentenceCase(text: string): string {
 }
 
 function buildSignature(): string {
-  const senderName = process.env.SENDER_NAME || "Jordan Blake";
-  const senderRole = process.env.SENDER_ROLE || "Growth Strategy Lead";
-  const senderCompany = process.env.SENDER_COMPANY || "ReachLogic";
-  const senderEmail = process.env.SENDER_EMAIL || "jordan@reachlogic.com";
-  const senderWebsite = process.env.SENDER_WEBSITE || "https://reachlogic.com";
+  const senderName = process.env.SENDER_NAME || "Mainline Randy";
+  const senderRole = process.env.SENDER_ROLE || "Digital Growth Consultant";
+  const senderCompany = process.env.SENDER_COMPANY || "MAINLINERANDYPTYLTD";
+  const senderEmail = process.env.SENDER_EMAIL || "mainlinerandyptyltd@gmail.com";
+  const senderWebsite =
+    process.env.SENDER_WEBSITE || "https://mainlinemlr.com";
 
   return [
     "Best regards,",
@@ -202,7 +204,7 @@ function buildSignature(): string {
     senderEmail,
     senderWebsite,
     "",
-    "[Logo]",
+    "MAINLINE",
   ].join("\n");
 }
 
@@ -250,66 +252,95 @@ function truncateWords(value: string, maxWords: number): string {
 function buildFindingParagraphs(report?: MessageInput["report"]): string[] {
   if (!report) return [];
 
-  const observations = (report.weaknesses || [])
-    .slice(0, 3)
-    .map((item) =>
-      sentenceCase(
-        cleanParagraphText(item)
-          .replace(/your website/gi, "the site")
-          .replace(/website/gi, "site")
-          .replace(/\.+$/, ""),
-      ),
-    )
-    .filter(Boolean);
+  const weaknesses = report.weaknesses || [];
+  if (weaknesses.length === 0) return [];
+
+  const humanSentences: Record<string, string> = {
+    "slow or inefficient page load performance": "Your site is taking longer to load than most visitors are willing to wait, and that is costing you potential customers before they even see what you offer.",
+    "weak seo optimization (missing metadata or structure)": "There are some gaps in how your site communicates with search engines, which means people looking for exactly what you do may not be finding you.",
+    "accessibility issues affecting usability": "Parts of your site are harder to navigate for some visitors, which can quietly reduce the number of people who actually engage with your business.",
+    "outdated or poor technical best practices": "A few technical areas on the site are running on older standards, the kind of thing that does not break anything immediately but gradually affects trust and performance.",
+    "large network payloads detected": "Your site is loading more data than it needs to, which slows the experience down especially for visitors on mobile or slower connections.",
+    "render blocking resources": "Some files are getting in the way of how quickly your pages become usable, visitors see a delay before anything responds.",
+    "unused javascript": "There is code running in the background that is not doing anything useful, quietly adding load time to every visit.",
+    "low contrast text": "Some of your text is difficult to read depending on the device or lighting, small thing, but it affects how professional the site feels at first glance.",
+  };
 
   const paragraphs: string[] = [];
 
-  if (observations[0]) {
-    paragraphs.push(
-      `While reviewing the site, I noticed ${observations[0].charAt(0).toLowerCase()}${observations[0].slice(1).replace(/\.$/, "")}.`,
+  for (let i = 0; i < Math.min(3, weaknesses.length); i++) {
+    const raw = weaknesses[i].toLowerCase().trim();
+    const match = Object.keys(humanSentences).find((key) =>
+      raw.includes(key)
     );
-  }
-  if (observations[1]) {
-    paragraphs.push(
-      `I also observed that ${observations[1].charAt(0).toLowerCase()}${observations[1].slice(1).replace(/\.$/, "")}.`,
-    );
-  }
-  if (observations[2]) {
-    paragraphs.push(
-      `A third area worth attention is ${observations[2].charAt(0).toLowerCase()}${observations[2].slice(1).replace(/\.$/, "")}.`,
-    );
+    const sentence = match
+      ? humanSentences[match]
+      : `I also noticed ${weaknesses[i].charAt(0).toLowerCase() + weaknesses[i].slice(1).replace(/\.$/, "")}.`;
+    paragraphs.push(sentence);
   }
 
-  return paragraphs.slice(0, 3);
+  return paragraphs;
 }
+
+
 
 export function generateMessage(input: MessageInput): GeneratedMessage {
   const company = extractCompanyNameFromWebsite(input.website);
   const report = input.report;
 
-  const greeting =
-    company === "there" ? "Hi there," : `Hi ${company} team,`;
+  
+const greeting =
+  company === "there"
+    ? "Hi,"
+    : `Hi ${company},`;
 
-  const intro = report?.summary
-    ? sentenceCase(cleanParagraphText(report.summary))
-    : "I spent a few minutes on your public site and noticed a few practical areas where small refinements could strengthen how the business presents online.";
+const warmIntro = "I hope you're doing well.";
 
+const intro = input.website
+  ? `I recently reviewed your website (${input.website}) and ran a quick Lighthouse performance analysis.`
+  : "I recently reviewed your website and ran a quick Lighthouse performance analysis.";
+
+
+  
   const findingParagraphs = buildFindingParagraphs(report);
 
-  const impact =
-    "These points matter because they can affect page performance, search visibility, and how confidently a visitor decides to reach out — especially when prospects are comparing several providers at once.";
+const scoresBlock = report?.summary
+  ? (() => {
+      const perfMatch = report.summary.match(/Performance:\s*(\d+)/);
+      const seoMatch = report.summary.match(/SEO:\s*(\d+)/);
+      const accMatch = report.summary.match(/Accessibility:\s*(\d+)/);
+      const bpMatch = report.summary.match(/Best Practices:\s*(\d+)/);
+      const perf = perfMatch?.[1] ?? "N/A";
+      const seo = seoMatch?.[1] ?? "N/A";
+      const acc = accMatch?.[1] ?? "N/A";
+      const bp = bpMatch?.[1] ?? "N/A";
+      return `Here is what the analysis returned:\n\n- Performance: ${perf}/100\n- SEO: ${seo}/100\n- Accessibility: ${acc}/100\n- Best Practices: ${bp}/100`;
+    })()
+  : "";
 
-  const auditOffer =
-    "If it would be helpful, I can share a full website audit report with prioritized fixes for performance, SEO, trust signals, and conversion clarity.";
 
-  const bodySections = [
-    greeting,
-    intro,
-    ...findingParagraphs,
-    impact,
-    auditOffer,
-    buildSignature(),
-  ].filter(Boolean);
+
+const weaknessCount = report?.weaknesses?.length ?? 0;
+
+ const impact =
+  weaknessCount > 0
+    ? `These things directly affect whether visitors stay or leave within seconds.`
+    : `Even small improvements in speed and structure can make a real difference in how visitors experience your site.`;
+
+const auditOffer = `If you are interested, I can put together a professional proposal with exactly what needs fixing and how.\n\nLet me know.`;
+
+   
+   const bodySections = [
+  greeting,
+  warmIntro,
+  intro,
+  scoresBlock,
+  ...findingParagraphs,
+  impact,
+  auditOffer,
+  buildSignature(),
+].filter(Boolean);
+
 
   const finalBody = truncateWords(bodySections.join("\n\n"), 240);
 

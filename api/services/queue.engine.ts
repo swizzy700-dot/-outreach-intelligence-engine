@@ -1,3 +1,4 @@
+import { eventStream } from "./event.stream";
 export type QueueJob = {
   id: string;
   type: "SEND_EMAIL" | "FOLLOW_UP";
@@ -47,7 +48,6 @@ class QueueEngine {
       while (this.isRunning) {
         const now = Date.now();
 
-        // 🧠 get next valid job
         const job = this.queue
           .filter(j => j.status === "pending" && j.runAt <= now)
           .sort((a, b) => a.runAt - b.runAt)[0];
@@ -67,24 +67,50 @@ class QueueEngine {
 
           if (this.isRunning) {
             job.status = "completed";
+
+            // ✅ FIX: EMIT SUCCESS EVENT
+          eventStream.emit("EMAIL_SENT", "Email sent successfully", {
+  id: job.id,
+  type: "EMAIL_SENT",
+  data: {
+    email: job.payload?.to,
+    website: job.payload?.website,
+    messageId: job.payload?.messageId ?? null,
+    quality_score: job.payload?.quality_score ?? null,
+  },
+  timestamp: Date.now(),
+});
           }
         } catch (err) {
           if (!this.isRunning) {
             job.status = "pending";
             break;
           }
+
           job.status = "failed";
+
+          
+          eventStream.emit("EMAIL_FAILED", "Email failed", {
+  id: job.id,
+  type: "EMAIL_FAILED",
+  data: {
+    email: job.payload?.to,
+    website: job.payload?.website,
+    error: (err as any)?.message || "Unknown error",
+  },
+  timestamp: Date.now(),
+});
 
           // 🔁 retry logic (max 3 attempts)
           if (job.attempts < 3) {
             job.status = "pending";
-            job.runAt = Date.now() + 60 * 1000; // retry in 1 min
-            // Emit rate limit wait event for dashboard
-            if (typeof global !== 'undefined' && (global as any).eventEmitter) {
-              (global as any).eventEmitter.emit('rate_limit_wait', {
+            job.runAt = Date.now() + 60 * 1000;
+
+            if (typeof global !== "undefined" && (global as any).eventEmitter) {
+              (global as any).eventEmitter.emit("rate_limit_wait", {
                 jobId: job.id,
                 retryIn: 60,
-                reason: 'Email retry delay',
+                reason: "Email retry delay",
               });
             }
           }
@@ -102,7 +128,7 @@ class QueueEngine {
       this.currentSleepTimer = null;
     }
   }
-  
+
   clear() {
     this.queue = [];
     this.isRunning = false;
@@ -117,6 +143,7 @@ class QueueEngine {
       if (!this.isRunning) {
         return resolve();
       }
+
       this.currentSleepTimer = setTimeout(() => {
         this.currentSleepTimer = null;
         resolve();

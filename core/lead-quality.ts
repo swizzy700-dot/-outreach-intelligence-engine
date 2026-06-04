@@ -222,5 +222,5 @@ export function scoreLeadQuality(input: LeadQualityInput): LeadQualityResult {
   };
 }
 
-export const PREMIUM_BATCH_MIN = 5;
-export const PREMIUM_BATCH_MAX = 15;
+export const PREMIUM_BATCH_MIN = 1;
+export const PREMIUM_BATCH_MAX = 10;

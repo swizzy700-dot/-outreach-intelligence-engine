@@ -3,7 +3,7 @@ import type { NextRequest } from "next/server";
 
 export function middleware(request: NextRequest) {
   // 🚨 DEV MODE: allow everything through
-  return NextResponse.next();
+  return request.nextUrl.pathname.startsWith("/api/campaign") ? NextResponse.rewrite(new URL(`${request.nextUrl.pathname}${request.nextUrl.search}`, "http://localhost:4000")) : NextResponse.next();
 }
 
 // Keep config harmless (optional, but safe to leave)

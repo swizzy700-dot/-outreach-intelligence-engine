@@ -174,3 +174,7 @@
 {"url":"https://restaurant-example-31oepr.com/","email":"info@restaurant-example-31oepr.com","timestamp":"2026-05-11T05:59:20.752Z","status":"sent","score":95,"provider":"mock","messageId":"mock_215656ee"}
 {"url":"https://restaurant-example-jsaegg.com/","email":"info@restaurant-example-jsaegg.com","timestamp":"2026-05-11T05:59:24.256Z","status":"sent","score":95,"provider":"mock","messageId":"mock_1fbc14f7"}
 {"url":"https://restaurant-example-m5lo2w.com/","email":"info@restaurant-example-m5lo2w.com","timestamp":"2026-05-11T05:59:27.501Z","status":"sent","score":95,"provider":"mock","messageId":"mock_75a5acb4"}
+{"url":"https://www.carmenhascrabs.com/","email":"contact@carmenhascrabs.com","timestamp":"2026-05-27T10:40:43.682Z","status":"queued","score":75,"provider":"mock","messageId":null,"reason":"queued without sending"}
+{"url":"https://www.harvestandale.com/","email":"info@harvestandale.com","timestamp":"2026-05-27T10:40:43.690Z","status":"queued","score":75,"provider":"mock","messageId":null,"reason":"queued without sending"}
+{"url":"https://www.rooneysocean.com/","email":"events@rooneysocean.com","timestamp":"2026-05-27T10:40:43.690Z","status":"queued","score":75,"provider":"mock","messageId":null,"reason":"queued without sending"}
+{"url":"https://www.zeugmagrill.com/","email":"info@zeugmagrill.com","timestamp":"2026-05-27T10:40:43.690Z","status":"queued","score":75,"provider":"mock","messageId":null,"reason":"queued without sending"}

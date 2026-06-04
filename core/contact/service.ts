@@ -10,6 +10,7 @@ interface ContactResult {
   url: string;
   hasEmail: boolean;
   email: string | null;
+  contactPageUrl: string | null;
   contactPageFound: boolean;
   emailSource: EmailSource;
   isValidLead: boolean;
@@ -103,7 +104,7 @@ async function discoverContact(
   );
 
   if (!contactPageHtml) {
-    return buildRejectedResult(normalizedUrl, true, "Contact page could not be loaded");
+    return buildRejectedResult(normalizedUrl, true, "Contact page could not be loaded", contactPageUrl);
   }
 
   const contactPageEmail = findFirstValidBusinessEmail(
@@ -115,6 +116,7 @@ async function discoverContact(
       normalizedUrl,
       true,
       "Contact page did not contain a valid business email",
+      contactPageUrl,
     );
   }
 
@@ -123,6 +125,7 @@ async function discoverContact(
     contactPageEmail,
     true,
     "contact-page",
+    contactPageUrl,
   );
 }
 
@@ -242,11 +245,13 @@ function buildAcceptedResult(
   email: string,
   contactPageFound: boolean,
   emailSource: EmailSource,
+  contactPageUrl: string | null = null,
 ): ContactResult {
   return {
     url,
     hasEmail: true,
     email,
+    contactPageUrl,
     contactPageFound,
     emailSource,
     isValidLead: true,
@@ -257,11 +262,13 @@ function buildRejectedResult(
   url: string,
   contactPageFound = false,
   rejectionReason = "Lead failed contact validation",
+  contactPageUrl: string | null = null,
 ): ContactResult {
   return {
     url,
     hasEmail: false,
     email: null,
+    contactPageUrl,
     contactPageFound,
     emailSource: "unknown",
     isValidLead: false,

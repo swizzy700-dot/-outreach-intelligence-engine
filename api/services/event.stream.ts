@@ -1,31 +1,26 @@
-type SystemEvent = {
-  id: string;
-  type: string;
-  message: string;
-  timestamp: number;
-  sequence: number;
-};
+import {
+  TelemetryRouter,
+  routeEventTypeToStream,
+  type TelemetryEvent,
+} from "./telemetry.router";
 
-const events: SystemEvent[] = [];
-let eventSequence = 0;
+// Import the broadcast function (will be available after routes initialization)
+export function setBroadcastFunction(fn: (event: any) => void) {
+  TelemetryRouter.setBroadcastFunction(fn);
+}
 
 export const eventStream = {
-  emit(type: string, message: string) {
-    const id = `evt_${++eventSequence}_${Date.now()}`;
-    events.push({
-      id,
-      type,
+  emit(type: string, message: string, data?: any) {
+    return TelemetryRouter.emit({
+      stream: routeEventTypeToStream(type),
+      event_type: type,
       message,
-      timestamp: Date.now(),
-      sequence: eventSequence,
+      payload: data,
+      timestamp: data?.timestamp,
     });
-
-    if (events.length > 500) {
-      events.shift();
-    }
   },
 
-  getEvents() {
-    return events;
+  getEvents(): TelemetryEvent[] {
+    return TelemetryRouter.getEvents();
   },
 };

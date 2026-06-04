@@ -1,13 +1,33 @@
-const BASE_URL = "http://localhost:4000/api/campaign";
+import { METRICS_API_BASE } from "./config";
+
+const BASE_URL = "/api/campaign";
 
 /**
  * Generic request helper
  */
+export type CampaignActionResponse = {
+  status: string;
+  message?: string;
+  retryable?: boolean;
+  data?: unknown;
+};
+
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE_URL}${url}`, {
+  const method = options?.method ?? "GET";
+  const fullUrl = `${BASE_URL}${url}`;
+
+  if (method !== "GET") {
+    console.log(`[API] ${method} ${fullUrl}`);
+  }
+
+  const res = await fetch(fullUrl, {
+    method,
     headers: {
       "Content-Type": "application/json",
+      Accept: "application/json",
+      ...(options?.headers ?? {}),
     },
+    credentials: "include",
     ...options,
   });
 
@@ -42,9 +62,17 @@ export type CampaignStartPayload = {
   config?: CampaignConfig;
 };
 
+export type EngineApiState = "off" | "ready" | "paused";
+
 export type CampaignStatus = {
   status: "ready" | "idle" | "running" | "stopped" | "completed" | "no_leads";
   running: boolean;
+  engine?: {
+    state: EngineApiState;
+    paused?: boolean;
+  };
+  timestamp?: number;
+  lastError?: string | null;
 };
 
 export type LogsResponse = {
@@ -73,19 +101,48 @@ export type QueueState = {
 export async function startCampaign(config: CampaignConfig) {
   const payload: CampaignStartPayload = {
     name: `${config.country} ${config.industries.join(", ")} Campaign`,
-    leads: [], // Empty leads array - backend will discover real leads
+    leads: [],
     config,
   };
 
-  return request<{ status: string }>("/start", {
+  return request<CampaignActionResponse>("/start", {
     method: "POST",
     body: JSON.stringify(payload),
   });
 }
 
 export async function stopCampaign() {
-  return request<{ status: string }>("/stop", {
+  return request<CampaignActionResponse>("/stop", {
     method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export async function startEngine() {
+  return request<CampaignActionResponse>("/engine/start", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export async function pauseEngine() {
+  return request<CampaignActionResponse>("/engine/pause", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export async function resumeEngine() {
+  return request<CampaignActionResponse>("/engine/resume", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export async function stopEngine() {
+  return request<CampaignActionResponse>("/engine/stop", {
+    method: "POST",
+    body: JSON.stringify({}),
   });
 }
 
@@ -103,4 +160,29 @@ export async function getEventEmitterState(): Promise<EventEmitterState> {
 
 export async function getQueueState(): Promise<QueueState> {
   return request("/queue-state");
+}
+
+export type MetricsResponse = {
+  emailsSent: number;
+  failedEmails: number;
+  decisionsMade: number;
+};
+
+export async function getMetrics(): Promise<MetricsResponse> {
+  const res = await fetch(`${METRICS_API_BASE}/`, {
+    headers: { "Content-Type": "application/json" },
+  });
+  if (!res.ok) {
+    throw new Error(`Metrics API Error: ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function pingCampaignApi(): Promise<boolean> {
+  try {
+    await getStatus();
+    return true;
+  } catch {
+    return false;
+  }
 }

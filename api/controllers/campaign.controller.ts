@@ -22,7 +22,7 @@ export const startCampaign = async (req: Request, res: Response) => {
     const campaignData = validation.data;
 
     logger.info(`[CAMPAIGN] Starting campaign: ${campaignData.name}`);
-    const result = await campaignService.start(campaignData);
+    const result = await campaignService.startCampaign(campaignData);
     
     // Handle structured response from campaign service
     if (result && typeof result === 'object' && 'status' in result) {
@@ -51,8 +51,11 @@ export const startCampaign = async (req: Request, res: Response) => {
 
 export const stopCampaign = (_req: Request, res: Response) => {
   try {
-    campaignService.stop();
+    const result = campaignService.stopCampaign();
     logger.info("[CAMPAIGN] Stopped");
+    if (result && typeof result === "object" && "status" in result) {
+      return res.json(result);
+    }
     return res.json({ 
       status: "SUCCESS",
       message: "Campaign stopped successfully",
@@ -106,6 +109,66 @@ export const getEventEmitterState = (_req: Request, res: Response) => {
     return res.status(500).json({
       error: "Failed to get event emitter state",
       message: err.message,
+    });
+  }
+};
+
+export const startEngine = async (_req: Request, res: Response) => {
+  try {
+    const result = await campaignService.startEngine();
+    return res.json(result);
+  } catch (err: any) {
+    logger.error(`[ENGINE] Failed to start: ${err.message}`);
+    return res.status(500).json({
+      status: "FAILED",
+      message: "Failed to start engine",
+      data: { error: err.message },
+      retryable: true,
+    });
+  }
+};
+
+export const pauseEngine = (_req: Request, res: Response) => {
+  try {
+    const result = campaignService.pauseEngine();
+    return res.json(result);
+  } catch (err: any) {
+    logger.error(`[ENGINE] Failed to pause: ${err.message}`);
+    return res.status(500).json({
+      status: "FAILED",
+      message: "Failed to pause engine",
+      data: { error: err.message },
+      retryable: true,
+    });
+  }
+};
+
+export const resumeEngine = (_req: Request, res: Response) => {
+  try {
+    const result = campaignService.resumeEngine();
+    return res.json(result);
+  } catch (err: any) {
+    logger.error(`[ENGINE] Failed to resume: ${err.message}`);
+    return res.status(500).json({
+      status: "FAILED",
+      message: "Failed to resume engine",
+      data: { error: err.message },
+      retryable: true,
+    });
+  }
+};
+
+export const stopEngine = (_req: Request, res: Response) => {
+  try {
+    const result = campaignService.stopEngine();
+    return res.json(result);
+  } catch (err: any) {
+    logger.error(`[ENGINE] Failed to stop: ${err.message}`);
+    return res.status(500).json({
+      status: "FAILED",
+      message: "Failed to stop engine",
+      data: { error: err.message },
+      retryable: true,
     });
   }
 };

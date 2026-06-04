@@ -17,7 +17,7 @@ export const CampaignConfigSchema = z.object({
   rateLimitPerMinute: z.number().int().positive().max(60).default(10),
   country: z.string().min(1).max(100),
   city: z.string().optional(),
-  industries: z.array(z.string()).min(1).default(["plumbing"]).transform((industries) => {
+  industries: z.array(z.string()).default([]).transform((industries) => {
     // Deduplicate industries to ensure unique values
     return [...new Set(industries.map(industry => industry.trim().toLowerCase()))];
   }),

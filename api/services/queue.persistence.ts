@@ -22,9 +22,14 @@ export const queuePersistence = {
     return jobs.filter((j) => j.status === "pending");
   },
 
-  markRunning(id: string) {
+  claimJob(id: string): QueueJob | null {
     const job = jobs.find((j) => j.id === id);
-    if (job) job.status = "running";
+
+    if (!job) return null;
+    if (job.status !== "pending") return null;
+
+    job.status = "running";
+    return job;
   },
 
   markCompleted(id: string) {
@@ -43,4 +48,13 @@ export const queuePersistence = {
   getAllJobs() {
     return jobs;
   },
+
+  clearAll() {
+
+    jobs = [];
+
+  },
+
 };
+
+

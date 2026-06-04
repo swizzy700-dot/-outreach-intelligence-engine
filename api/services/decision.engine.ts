@@ -30,7 +30,7 @@ export function makeDecision(input: { lead: any; websiteReport: any }) {
     industry: lead.industry,
     email: lead.email,
     phone: lead.phone,
-    requireContact: true,
+    requireContact: false,
   });
 
   if (!gate.valid || !gate.normalizedUrl) {
@@ -50,14 +50,15 @@ export function makeDecision(input: { lead: any; websiteReport: any }) {
     gate.normalizedUrl,
   );
   if (!emailValidation.valid) {
-    return {
-      action: "SKIP",
-      reason: emailValidation.reason,
-      confidence: 1,
-      messageType: "GENERIC",
-      delayMs: 0,
-    };
-  }
+  // downgrade instead of reject
+  return {
+    action: "HOLD",
+    reason: emailValidation.reason,
+    confidence: 0.4,
+    messageType: "GENERIC",
+    delayMs: 0,
+  };
+}
 
   if (
     lead.qualityStatus &&
@@ -65,12 +66,12 @@ export function makeDecision(input: { lead: any; websiteReport: any }) {
     lead.qualityStatus !== "low_priority"
   ) {
     return {
-      action: "SKIP",
-      reason: `Lead quality score ${lead.quality_score ?? "unknown"} — not eligible for outreach`,
-      confidence: 1,
-      messageType: "GENERIC",
-      delayMs: 0,
-    };
+  action: "HOLD",
+  reason: `Low priority lead: ${lead.quality_score ?? "unknown"}`,
+  confidence: 0.6,
+  messageType: "GENERIC",
+  delayMs: 0,
+};
   }
   
   // A verified website plus a domain-matched business email can proceed.

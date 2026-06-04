@@ -1,3 +1,4 @@
+import { scoreLead } from "../core/scoring";
 export interface BusinessWebsiteValidation {
   valid: boolean;
   reason: string;
@@ -20,6 +21,19 @@ export interface EmailSelection {
     email: string;
     reason: string;
   }>;
+}
+export interface LeadScoringInput {
+  analysis: {
+    url: string;
+    performanceScore: number;
+    seoScore: number;
+    uxScore: number;
+    issues: string[];
+  };
+  contact: {
+    hasEmail: boolean;
+    email: string | null;
+  };
 }
 
 const EMAIL_PATTERN = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
@@ -570,6 +584,7 @@ export type LeadValidationGateInput = {
   industry?: string;
   email?: string | null;
   phone?: string | null;
+  contactPageUrl?: string | null;
   /** When true, a domain-matched email or business phone is required (full lead). */
   requireContact?: boolean;
   /** discovery = permissive (pipeline flow); send = strict (outreach-ready). */
@@ -686,12 +701,17 @@ function offersProductOrServiceSignals(
 function hasDirectBusinessContactCapability(input: {
   email?: string | null;
   phone?: string | null;
+  contactPageUrl?: string | null;
   websiteUrl: string;
   requireContact: boolean;
 }): { valid: boolean; reason: string } {
   const phone = input.phone?.trim() ?? "";
   if (phone && PHONE_PATTERN.test(phone)) {
     return { valid: true, reason: "Business phone available for contact" };
+  }
+
+  if (input.contactPageUrl) {
+    return { valid: true, reason: "Contact page available for direct contact" };
   }
 
   if (input.email) {
@@ -833,6 +853,7 @@ export function validateLeadValidationGate(
   const contactCheck = hasDirectBusinessContactCapability({
     email: input.email,
     phone: input.phone,
+    contactPageUrl: input.contactPageUrl,
     websiteUrl: normalizedUrl,
     requireContact: input.requireContact ?? false,
   });
@@ -862,7 +883,7 @@ export function validateBusinessWebsiteForDiscovery(
   context: { name?: string; industry?: string } = {},
 ): BusinessWebsiteValidation {
   const normalizedUrl = normalizeWebsiteUrl(value);
-  
+
   if (!normalizedUrl) {
     return {
       valid: false,
@@ -875,12 +896,35 @@ export function validateBusinessWebsiteForDiscovery(
     const hostname = parsed.hostname.toLowerCase();
     const pathname = parsed.pathname.toLowerCase();
 
-    // Minimal noise filtering using local exclusion lists
+    // -------------------------------
+    // SOFT EXCLUSION SYSTEM (SAFE)
+    // -------------------------------
+
+    const isExcludedDomain =
+      EXCLUDED_DOMAIN_SUFFIXES.some(
+        (suffix) => hostname === suffix || hostname.endsWith(`.${suffix}`)
+      );
+
+    const isExcludedHost =
+      EXCLUDED_HOST_PARTS.some((part) => hostname.includes(part));
+
+    const isExcludedPath =
+      EXCLUDED_PATH_PARTS.some(
+        (marker) => pathname === marker || pathname.startsWith(`${marker}/`)
+      );
+
+    const isExcludedFile =
+      EXCLUDED_FILE_EXTENSIONS.some((ext) => pathname.endsWith(ext));
+
+    // 🧠 BUSINESS OVERRIDE SIGNAL (prevents over-filtering real companies)
+    const isLikelyBusinessSignal =
+      hostname.includes(".com") ||
+      hostname.includes(".org") ||
+      hostname.includes(".net");
+
     if (
-      EXCLUDED_DOMAIN_SUFFIXES.some((suffix) => hostname === suffix || hostname.endsWith(`.${suffix}`)) ||
-      EXCLUDED_HOST_PARTS.some((part) => hostname.includes(part)) ||
-      EXCLUDED_PATH_PARTS.some((marker) => pathname === marker || pathname.startsWith(`${marker}/`)) ||
-      EXCLUDED_FILE_EXTENSIONS.some((ext) => pathname.endsWith(ext))
+      (isExcludedDomain || isExcludedHost || isExcludedPath || isExcludedFile) &&
+      !isLikelyBusinessSignal
     ) {
       return {
         valid: false,
@@ -888,7 +932,10 @@ export function validateBusinessWebsiteForDiscovery(
       };
     }
 
-    // Require valid domain structure
+    // -------------------------------
+    // STRUCTURE VALIDATION
+    // -------------------------------
+
     if (!hostname.includes(".") || hostname.split(".").length < 2) {
       return {
         valid: false,
@@ -897,12 +944,17 @@ export function validateBusinessWebsiteForDiscovery(
     }
 
     const rootDomain = getRegistrableDomain(hostname);
+
     if (!rootDomain) {
       return {
         valid: false,
         reason: "Cannot resolve registrable domain",
       };
     }
+
+    // -------------------------------
+    // SUCCESS OUTPUT
+    // -------------------------------
 
     return {
       valid: true,
@@ -949,7 +1001,6 @@ export function validateBusinessEmailForWebsite(
 
   const normalizedLocalPart = localPart.toLowerCase();
 
-  // STRICT: Block any exact matches in blocklist
   if (BLOCKED_EMAIL_LOCAL_PARTS.has(normalizedLocalPart)) {
     return {
       valid: false,
@@ -959,7 +1010,6 @@ export function validateBusinessEmailForWebsite(
     };
   }
 
-  // STRICT: Block any prefix matches (noreply*, support*, admin*, sentry*, monitoring*, etc)
   const blockedPrefixes = [
     "noreply", "no-reply", "no.reply",
     "support", "helpdesk",
@@ -967,7 +1017,7 @@ export function validateBusinessEmailForWebsite(
     "sentry", "monitoring", "alerting", "alerts", "notifications", "notify",
     "bot", "robot", "automated", "auto-reply", "autoreply",
     "mailer", "bounce", "delivery",
-  ];
+  ] as const;
 
   for (const prefix of blockedPrefixes) {
     if (normalizedLocalPart.startsWith(prefix)) {
@@ -980,8 +1030,10 @@ export function validateBusinessEmailForWebsite(
     }
   }
 
-  // Reject if domain has suspicious patterns
-  if (emailHost.includes("..") || matchesDomainSuffix(emailHost, BLOCKED_EMAIL_DOMAIN_SUFFIXES)) {
+  if (
+    emailHost.includes("..") ||
+    matchesDomainSuffix(emailHost, BLOCKED_EMAIL_DOMAIN_SUFFIXES)
+  ) {
     return {
       valid: false,
       reason: "Email domain is a platform, disposable, or non-business provider",
@@ -991,6 +1043,7 @@ export function validateBusinessEmailForWebsite(
   }
 
   const websiteValidation = resolveWebsiteForEmailMatch(websiteUrl);
+
   if (!websiteValidation.valid || !websiteValidation.rootDomain) {
     return {
       valid: false,
@@ -1000,7 +1053,6 @@ export function validateBusinessEmailForWebsite(
     };
   }
 
-  // STRICT: Email domain must match website domain
   const emailRootDomain = getRegistrableDomain(emailHost);
   const websiteRoot = websiteValidation.rootDomain;
 
@@ -1042,7 +1094,12 @@ export function selectBusinessEmailForWebsite(
   websiteUrl: string,
 ): EmailSelection {
   const rejected: EmailSelection["rejected"] = [];
-  const uniqueCandidates = unique(candidates.map((candidate) => normalizeEmailAddress(candidate)).filter(isString));
+
+  const uniqueCandidates = unique(
+    candidates
+      .map((candidate) => normalizeEmailAddress(candidate))
+      .filter((v): v is string => typeof v === "string" && v.length > 0)
+  );
 
   for (const candidate of uniqueCandidates) {
     const validation = validateBusinessEmailForWebsite(candidate, websiteUrl);
@@ -1211,4 +1268,37 @@ export function getRegistrableDomain(hostname: string): string | null {
   } catch {
     return null;
   }
+}
+
+export function finalizeLeadDecision(input: LeadScoringInput & {
+  website: string;
+  city?: string;
+  industry?: string;
+}) {
+  const scored = scoreLead(input);
+
+  // optional extra contextual rules (keep lightweight)
+  const blocked =
+    !scored.shouldContact ||
+    scored.tier === "low" ||
+    scored.score < 60;
+
+  const decision = blocked ? "SKIP" : "SEND";
+
+  return {
+    website: input.website,
+    url: scored.url,
+    score: scored.score,
+    tier: scored.tier,
+
+    decision,
+    shouldSendEmail: decision === "SEND",
+
+    reason: scored.reasoning.join(" | "),
+
+    meta: {
+      city: input.city ?? null,
+      industry: input.industry ?? null,
+    },
+  };
 }

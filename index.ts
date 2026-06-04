@@ -60,7 +60,9 @@ async function runCampaign(): Promise<void> {
     // ===============================
     // 🔎 QUERY GENERATION
     // ===============================
-    const queries = generateQueries(config);
+    const usedQueries = new Set<string>();
+const queries = generateQueries(config, usedQueries);
+
 
     console.log("\n🔎 Generated Queries:\n");
     queries.forEach((q: string, i: number) => {

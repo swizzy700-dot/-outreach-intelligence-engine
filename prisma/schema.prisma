@@ -1,11 +1,12 @@
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["driverAdapters"]
 }
 
 datasource db {
   provider = "sqlite"
-  
 }
+
 
 model Lead {
   id          String   @id @default(cuid())
@@ -39,4 +40,12 @@ model QueueJob {
   status      String
   runAt       DateTime
   createdAt   DateTime @default(now())
+}
+
+
+model SeenDomain {
+  id        String   @id @default(cuid())
+  domain    String   @unique
+  status    String
+  createdAt DateTime @default(now())
 }

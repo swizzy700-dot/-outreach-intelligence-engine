@@ -34,80 +34,62 @@ const POOR_MOBILE_PATTERN =
 function scoreLead(input: LeadScoringInput): LeadScore {
   const { analysis, contact } = input;
 
-  if (
-    !contact.hasEmail ||
-    !contact.email ||
-    !validateBusinessEmailForWebsite(contact.email, analysis.url).valid
-  ) {
+  const emailCheck =
+    contact.hasEmail &&
+    contact.email &&
+    validateBusinessEmailForWebsite(contact.email, analysis.url).valid;
+
+  if (!emailCheck) {
     return {
       url: analysis.url,
       score: 0,
       tier: "low",
       shouldContact: false,
-      reasoning: ["lead rejected because no valid business email is available"],
+      reasoning: ["No valid business email found"],
     };
   }
 
-  const reasoning: string[] = [
-    "valid business email allows outreach consideration",
-  ];
-  let score = BASE_SCORE;
+  const reasoning: string[] = ["Valid business email confirmed"];
+
+  let score = 50;
+
+  // -----------------------------
+  // OPPORTUNITY SIGNALS (CAP 30)
+  // -----------------------------
+  let opportunityBoost = 0;
 
   if (analysis.performanceScore < 40) {
-    score += 20;
-    reasoning.push("low performance creates a high conversion opportunity");
+    opportunityBoost += 10;
+    reasoning.push("low performance = improvement opportunity");
   } else if (analysis.performanceScore < 70) {
-    score += 10;
-    reasoning.push("moderate performance gaps create optimization opportunity");
-  } else {
-    reasoning.push(
-      "performance appears already optimized, so no performance uplift was added",
-    );
+    opportunityBoost += 5;
   }
 
   if (analysis.seoScore < 50) {
-    score += 15;
-    reasoning.push("poor SEO creates search visibility opportunity");
+    opportunityBoost += 10;
+    reasoning.push("weak SEO visibility opportunity");
   } else if (analysis.seoScore < 75) {
-    score += 5;
-    reasoning.push("moderate SEO gaps create incremental visibility opportunity");
-  } else {
-    reasoning.push("SEO appears strong enough that no SEO uplift was added");
+    opportunityBoost += 5;
   }
 
-  if (hasIssueSignal(analysis.issues, MISSING_CTA_PATTERN)) {
-    score += 10;
-    reasoning.push("missing CTA reduces engagement efficiency");
+  if (analysis.uxScore < 70 || hasIssueSignal(analysis.issues, POOR_MOBILE_PATTERN)) {
+    opportunityBoost += 5;
   }
 
-  if (hasIssueSignal(analysis.issues, UNCLEAR_HOMEPAGE_PATTERN)) {
-    score += 10;
-    reasoning.push("unclear homepage messaging reduces visitor understanding");
-  }
+  score += Math.min(opportunityBoost, 30);
 
-  if (
-    analysis.uxScore < 70 ||
-    hasIssueSignal(analysis.issues, POOR_MOBILE_PATTERN)
-  ) {
-    score += 10;
-    reasoning.push("poor mobile or UX signals can reduce lead conversion");
-  }
+  // -----------------------------
+  // ISSUE SIGNALS (CAP 20)
+  // -----------------------------
+  let issueBoost = 0;
 
-  if (analysis.issues.length >= 3) {
-    score += 10;
-    reasoning.push(
-      "three or more detected issues indicate a strong improvement opportunity",
-    );
-  } else if (analysis.issues.length >= 1) {
-    score += 5;
-    reasoning.push(
-      "one or two detected issues indicate a focused improvement opportunity",
-    );
-  } else {
-    reasoning.push(
-      "no issue-count uplift was added because no issues were detected",
-    );
-  }
+  if (hasIssueSignal(analysis.issues, MISSING_CTA_PATTERN)) issueBoost += 5;
+  if (hasIssueSignal(analysis.issues, UNCLEAR_HOMEPAGE_PATTERN)) issueBoost += 5;
+
+  if (analysis.issues.length >= 3) issueBoost += 10;
+  else if (analysis.issues.length >= 1) issueBoost += 5;
+
+  score += Math.min(issueBoost, 20);
 
   const finalScore = clampScore(score);
   const tier = getTier(finalScore);
@@ -116,7 +98,7 @@ function scoreLead(input: LeadScoringInput): LeadScore {
     url: analysis.url,
     score: finalScore,
     tier,
-    shouldContact: tier !== "low",
+    shouldContact: finalScore >= 60,
     reasoning: unique(reasoning),
   };
 }

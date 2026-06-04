@@ -1,5 +1,6 @@
 export type EngineConfig = {
   country: string;
+  city: string;
   industries: string[];
   keywords: string[];
   websiteTypes: string[];
@@ -9,9 +10,10 @@ export type EngineConfig = {
 
 export const config: EngineConfig = {
   country: "United States",
-  industries: ["plumbing", "dentist", "restaurant"],
+  city: "New York",
+  industries: ["plumbing"],
   keywords: ["services", "company"],
   websiteTypes: ["business", "local"],
-  maxLeads: 200,
+  maxLeads: 500,
   testMode: false,
 };

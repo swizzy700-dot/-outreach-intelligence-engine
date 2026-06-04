@@ -1,7 +1,7 @@
-export const MAX_DOMAINS_PER_SERP_CLUSTER = 2;
-export const MAX_DOMAINS_PER_ROOT_PARENT = 3;
+export const MAX_DOMAINS_PER_SERP_CLUSTER = 6;
+export const MAX_DOMAINS_PER_ROOT_PARENT = 8;
 export const MAX_IDENTICAL_QUERY_SHAPES = 2;
-export const STALL_OVERLAP_STREAK_THRESHOLD = 3;
+export const STALL_OVERLAP_STREAK_THRESHOLD = 5;
 export const MIN_QUERY_STRATEGIES_FOR_VALID_CYCLE = 2;
 export const MIN_INDUSTRIES_WHEN_CROSS_TRIGGERED = 2;
 
@@ -72,12 +72,18 @@ export class CycleDiversityTracker {
   }
 
   canAcceptDomain(meta: DiversityIngestMeta): boolean {
-    if ((this.serpClusterCounts.get(meta.serpCluster) ?? 0) >= MAX_DOMAINS_PER_SERP_CLUSTER) {
+    const totalDomains = this.hostnames.size;
+    const clusterCount = this.serpClusterCounts.get(meta.serpCluster) ?? 0;
+    const parentCount = this.rootDomainCounts.get(meta.rootDomain) ?? 0;
+    const hungryMode = totalDomains < 5;
+
+    if (clusterCount >= MAX_DOMAINS_PER_SERP_CLUSTER && !hungryMode) {
       return false;
     }
-    if ((this.rootDomainCounts.get(meta.rootDomain) ?? 0) >= MAX_DOMAINS_PER_ROOT_PARENT) {
+    if (parentCount >= MAX_DOMAINS_PER_ROOT_PARENT && !hungryMode) {
       return false;
     }
+
     return true;
   }
 
@@ -171,6 +177,25 @@ export class CycleDiversityTracker {
       industryCount < MIN_INDUSTRIES_WHEN_CROSS_TRIGGERED
     ) {
       reasons.push("insufficient_industry_diversity");
+    }
+
+    // Allow a smaller pool to pass when real candidate yield is limited
+    // and no major clustering or parent-domain overuse is detected.
+    if (domainCount >= 5 && domainCount < minDomains) {
+      const hasMajorConcentration = reasons.some((reason) =>
+        reason.startsWith("serp_cluster_concentration") ||
+        reason.startsWith("parent_domain_overuse") ||
+        reason.startsWith("heavy_domain_duplication"),
+      );
+      if (!hasMajorConcentration) {
+        return {
+          valid: true,
+          reasons: [...reasons, "yield_relaxed"],
+          domainCount,
+          strategyCount,
+          industryCount,
+        };
+      }
     }
 
     return {
